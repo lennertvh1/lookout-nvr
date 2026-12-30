@@ -5,7 +5,23 @@ import { LivePlayer } from './player.js';
 import { emptyState } from './views-watch.js';
 
 const STATUS = { connecting: 'Connecting', offline: 'Offline', disabled: 'Turned off', online: 'Online' };
-const MODES = { always: 'Always', events: 'Detections only', never: 'Never' };
+const MODES = { always: 'All the time', events: 'Only around detections', never: 'Never' };
+const FOREVER = 36500, DAYS = [1, 2, 3, 7, 14, 30, 60, 90, 180, 365, FOREVER];
+const span = (d) => (d >= FOREVER ? 'Until the disk is full' : d === 365 ? '1 year' : `${d} ${d === 1 ? 'day' : 'days'}`);
+// A list of usual periods, with a field for any other number of days. `extra` is [value, text] of a choice on top.
+const daysSelect = (value, extra) => {
+  const other = h('input', { type: 'number', min: 1, max: 3650, value: value > 0 && value < FOREVER ? value : 30, hidden: true, 'aria-label': 'Number of days' });
+  const usual = !value || DAYS.includes(value) ? DAYS : [...DAYS, value].sort((a, b) => a - b);
+  const sel = h('select', { onchange: () => { other.hidden = sel.value !== 'other'; if (!other.hidden) other.focus(); } }, extra && h('option', { value: '', selected: !value }, extra), usual.map((d) => h('option', { value: d, selected: d === value }, span(d))), h('option', { value: 'other' }, 'Other number of days…'));
+  return { el: h('span.days', sel, other), get: () => (sel.value === 'other' ? Number(other.value) : sel.value === '' ? null : Number(sel.value)) };
+};
+// Asks first when a shorter period removes things that are stored now.
+const mayRemove = async (path, body) => {
+  const r = await api('POST', path, body);
+  if (r.bytes < 1e6 && !r.detections) return true;
+  const what = [r.bytes >= 1e6 && `${fmt.bytes(r.bytes)} of recordings`, r.detections && `${r.detections} ${r.detections === 1 ? 'detection' : 'detections'}`].filter(Boolean).join(' and ');
+  return confirmBox('Remove older footage?', `${what} ${r.detections === 1 && r.bytes < 1e6 ? 'is' : 'are'} older than the new period and will be deleted for good.`, 'Save and delete');
+};
 const stateTag = (c) => h('span.state', h(`span.dot.${c.status}`), STATUS[c.status]);
 const f = (label, input, hint) => h('label.f', label, input, hint && h('small', hint));
 const check = (label, checked, props) => { const i = h('input', { type: 'checkbox', checked, ...props }); return { el: h('label.c.sw', i, label), i }; };
@@ -38,7 +54,7 @@ export function camerasView(root, id, q) {
       const s = stats[c.id], open = () => select(c.id);
       return h('tr', { data: { id: c.id }, 'aria-selected': String(sel === c.id), onclick: open }, h('td', h('div.dev', picture(c), isAdmin() ? h('button.link', { onclick: (e) => { e.stopPropagation(); open(); } }, c.name) : h('b', c.name))),
         h('td', stateTag(c), c.status === 'online' && c.onlineSince && h('div.dim', ago(c.onlineSince))), h('td.c-mid', address(c)), h('td.num.c-mid', c.info ? codec(c.info) : '', c.info?.fps ? h('div.dim', `${c.info.fps} fps`) : ''), h('td.num.c-more', rate(c)),
-        h('td.c-more', MODES[c.config.recording], h('div.dim', `Keep ${c.config.retentionDays} days`)), h('td.num.c-more', s ? fmt.bytes(s.bytes) : 'None'));
+        h('td.c-more', MODES[c.plan.mode], c.plan.mode !== 'never' && h('div.dim', c.plan.days >= FOREVER ? span(FOREVER) : `Keep ${span(c.plan.days)}`)), h('td.num.c-more', s ? fmt.bytes(s.bytes) : 'None'));
     }))) : h('p.dim', { style: 'padding:20px 0' }, 'No device matches your search.'));
     if (focused) body.querySelector(`tr[data-id="${focused}"] .link`)?.focus({ preventScroll: true });
   };
@@ -123,20 +139,29 @@ function zoneEditor(cam, zones) {
   return h('div.form', box, hint, list);
 }
 
+function deleteRecordings(cam) {
+  dialog(cam ? `Delete recordings of ${cam.name}?` : 'Delete all recordings?', (b, close) => {
+    const also = check('Also delete detections and their pictures', false);
+    const go = h('button.danger', { onclick: () => attempt(async () => { await api('POST', '/recordings/delete', { camera: cam?.id, detections: also.i.checked }); close(); toast('Recordings deleted'); }, go) }, 'Delete recordings');
+    b.append(h('p.dim', cam ? 'All stored video of this camera is deleted for good.' : 'All stored video of every camera is deleted for good.'), also.el, h('div.acts', go, h('button', { onclick: () => close() }, 'Cancel')));
+  });
+}
+
 function devicePanel(root, id, { close, stats, gone }) {
   const c = camera(id), g = c.config, zones = structuredClone(g.zones).map((z) => ({ ...z, kind: z.kind || 'include' })), err = h('p.err', { hidden: true }), title = h('h2.grow'), st = h('div'), facts = h('dl.facts-list');
   const video = h('video', { muted: true, playsInline: true, poster: c.status === 'online' ? `/api/cameras/${id}/snapshot.jpg?${Date.now()}` : null }), msg = h('div.msg');
   const live = new LivePlayer(video, id, 'low', (s, m) => { playing = s === 'playing'; say(msg, playing ? '' : m); }); let playing = false;
   const name = h('input', { value: c.name }), main = h('input', { value: c.main, spellcheck: false }), sub = h('input', { value: c.sub, spellcheck: false }), onvif = h('input', { value: c.onvif, spellcheck: false, placeholder: 'http://user:password@192.168.1.50/onvif/device_service' });
   const en = check('Camera is turned on', g.enabled), au = check('Record sound', g.audio), tr = check('Convert to H.264', g.transcode);
-  const mode = h('select', Object.entries(MODES).map(([k, t]) => h('option', { value: k, selected: k === g.recording }, t))), keep = h('input', { type: 'number', min: 1, max: 3650, value: g.retentionDays });
+  const mode = h('select', h('option', { value: 'default', selected: g.recording === 'default' }, 'Same as general settings'), Object.entries(MODES).map(([k, t]) => h('option', { value: k, selected: k === g.recording }, t))), keep = daysSelect(g.retentionDays, 'Same as general settings');
+  const wipe = h('button.danger', { onclick: () => deleteRecordings(c) }, 'Delete recordings');
   const val = h('span.num', String(g.sensitivity)), sens = h('input', { type: 'range', min: 1, max: 100, value: g.sensitivity, oninput: () => { val.textContent = sens.value; } }), types = typeChecks(g.detections);
-  const value = () => ({ name: name.value, main: main.value, sub: sub.value, onvif: onvif.value.trim(), config: { enabled: en.i.checked, audio: au.i.checked, transcode: tr.i.checked, recording: mode.value, retentionDays: Number(keep.value), sensitivity: Number(sens.value), detections: types.get(), zones } });
+  const value = () => ({ name: name.value, main: main.value, sub: sub.value, onvif: onvif.value.trim(), config: { enabled: en.i.checked, audio: au.i.checked, transcode: tr.i.checked, recording: mode.value, retentionDays: keep.get(), sensitivity: Number(sens.value), detections: types.get(), zones } });
   let base = JSON.stringify(value());
   const dirty = () => JSON.stringify(value()) !== base;
   const save = h('button.primary', { onclick: async () => {
     err.hidden = true; save.disabled = true;
-    try { const v = value(), r = await api('PUT', `/cameras/${id}`, v); main.value = r.main; sub.value = r.sub; onvif.value = r.onvif; base = JSON.stringify(value()); await loadCameras(); toast('Changes saved'); } catch (e) { err.textContent = e.message; err.hidden = false; }
+    try { const v = value(); if (!await mayRemove(`/cameras/${id}/check`, v)) { save.disabled = false; return; } const r = await api('PUT', `/cameras/${id}`, v); main.value = r.main; sub.value = r.sub; onvif.value = r.onvif; base = JSON.stringify(value()); await loadCameras(); toast('Changes saved'); } catch (e) { err.textContent = e.message; err.hidden = false; }
     save.disabled = false; mark();
   } }, 'Save changes'), undo = h('button', { onclick: () => { base = JSON.stringify(value()); live.close(); reopen(); } }, 'Undo');
   const foot = h('div.panel-foot', { hidden: true }, save, undo), mark = () => { foot.hidden = !dirty(); };
@@ -144,10 +169,11 @@ function devicePanel(root, id, { close, stats, gone }) {
 
   const remove = h('button.danger', { onclick: async () => { if (await confirmBox(`Remove ${c.name}?`, 'All recordings and detections of this camera are deleted for good.', 'Remove camera')) attempt(async () => { await api('DELETE', `/cameras/${id}`); live.close(); await loadCameras(); gone(); }, remove); } }, 'Remove camera');
   const again = h('button', { onclick: () => attempt(async () => { await api('POST', `/cameras/${id}/restart`); toast('Reconnecting to the camera'); }, again) }, 'Reconnect');
+  const off = h('p.note', { hidden: true }, 'Recording is turned off for all cameras under Settings.'); api('GET', '/settings').then((s) => { off.hidden = s.recordingEnabled; }, () => {});
   const pages = {
     Overview: [facts, h('div.acts', h('a.btn', { href: `#/camera/${id}` }, 'Open live view'), h('a.btn', { href: `#/detections?camera=${id}` }, 'Detections'), again)],
     General: [f('Name', name), en.el, f('Recording stream', main), f('Preview stream', sub, c.subFailed ? 'This stream did not answer, so the recording stream is used instead.' : 'Optional low resolution stream for the live grid and detection.'), f('ONVIF address', onvif, c.ptz ? 'Connected. This camera can be moved from its live view.' : c.ptzError || 'Optional. Lets you pan, tilt and zoom cameras that have a motor.'), h('div', tr.el, h('p.hint', 'Turn this on if live video stays black in your browser. It uses much more processor time.')), h('div.sect', h('p.dim', 'Removing a camera also deletes its recordings and detections.'), h('div.acts', remove))],
-    Recording: [f('Record', mode), f('Keep for (days)', keep, 'Older footage is removed sooner when the disk is full.'), au.el],
+    Recording: [off, f('Record', mode), f('Keep for', keep.el, 'Older footage is removed sooner when the disk is full.'), au.el, h('p.hint', 'The general settings are under ', h('a', { href: '#/settings' }, 'Settings'), '.'), h('div.sect', h('div.acts', wipe))],
     Detections: [h('div', types.els), h('label.f', h('span', 'Motion sensitivity ', val), sens, h('small', 'Rain and parked vehicles are ignored. Lower this if shadows or trees still cause detections.'))],
     Zones: [zoneEditor(c, zones)],
   };
@@ -186,8 +212,21 @@ export function settingsView(root) {
     return [h('section.sect', h('h2', 'This device'), h('p.dim', 'Shows alarms as a notification while Lookout is open in a background tab. Choose what counts under Alarms.'), h('div.acts', note, h('button', { onclick: cycleTheme }, icon('theme'), 'Light or dark'), h('button', { onclick: async () => { await api('POST', '/logout').catch(() => {}); bus.dispatchEvent(new Event('signedout')); } }, icon('logout'), 'Sign out'))), h('section.sect', h('h2', 'Your password'), h('div.two', f('Current password', a), f('New password', n, 'At least 8 characters')), h('div.acts', b))]; };
   if (isAdmin()) attempt(async () => {
     const [s, users, up] = await Promise.all([api('GET', '/settings'), api('GET', '/users'), api('GET', '/update')]);
+    const rec = check('Record video', s.recordingEnabled), how = h('select', ['always', 'events'].map((k) => h('option', { value: k, selected: k === s.recording }, MODES[k])));
+    const keep = daysSelect(s.retentionDays), keepD = daysSelect(s.detectionDays, 'As long as recordings'), guess = h('p.hint'), own = h('p.hint', { hidden: true });
     const max = h('input', { type: 'number', min: 0, value: s.maxStorageGB }), free = h('input', { type: 'number', min: 1, max: 90, value: s.minFreePercent });
-    const b1 = h('button.primary', { onclick: () => attempt(async () => { await api('PUT', '/settings', { maxStorageGB: Number(max.value), minFreePercent: Number(free.value) }); toast('Storage limits saved'); paintSys(); }, b1) }, 'Save limits');
+    const b1 = h('button.primary', { onclick: () => attempt(async () => { const v = { recordingEnabled: rec.i.checked, recording: how.value, retentionDays: keep.get(), detectionDays: keepD.get() || 0, maxStorageGB: Number(max.value), minFreePercent: Number(free.value) };
+      if (!await mayRemove('/settings/check', v)) return;
+      await api('PUT', '/settings', v); await loadCameras(); toast(v.recordingEnabled ? 'Recording settings saved' : 'Recording is off. Live view and detections go on.'); paintSys(); estimate(); }, b1) }, 'Save');
+    // What the choice means for the disk, from what the cameras send right now.
+    let disk = null; api('GET', '/system').then((x) => { disk = x.disk; estimate(); }, () => {});
+    const estimate = () => {
+      const on = rec.i.checked, days = keep.get(), rate = state.cameras.reduce((n, c) => n + (c.config.recording === 'never' ? 0 : c.bitrate || 0), 0) * 10800, room = disk && Math.min(Number(max.value) * 1e9 || Infinity, disk.recordings + disk.free - disk.total * Number(free.value) / 100);
+      for (const x of [how, max, free]) x.disabled = !on;
+      guess.textContent = !on ? 'Nothing new is recorded. Live view, detections and their pictures go on. What is stored now stays until its time is up.'
+        : !rate || !room ? '' : `Recording all the time takes about ${fmt.bytes(rate)} per day now. ${days * rate > room ? `The disk has room for about ${Math.max(0, Math.floor(room / rate))} days; after that the oldest footage is removed.` : `${span(days)} needs about ${fmt.bytes(days * rate)}, which fits.`}${how.value === 'events' ? ' Only around detections takes less.' : ''}`;
+      const other = state.cameras.filter((c) => c.config.recording !== 'default' || c.config.retentionDays); own.hidden = !other.length; own.replaceChildren('With their own settings: ', ...other.flatMap((c, i) => [i ? ', ' : '', h('a', { href: `#/cameras/${c.id}` }, c.name)]), '.');
+    };
     const ul = h('div.list'), paintU = (l) => ul.replaceChildren(...l.map((u) => h('div.item', h('span.grow', h('b', u.username), h('div.dim', u.role === 'admin' ? 'Administrator' : 'Viewer')), u.id !== state.user.id && h('button.danger', { onclick: async () => { if (await confirmBox(`Remove ${u.username}?`, 'This person is signed out and can no longer open Lookout.', 'Remove user')) attempt(async () => { await api('DELETE', `/users/${u.id}`); paintU(await api('GET', '/users')); }); } }, 'Remove')))); paintU(users);
     const addU = h('button', { onclick: () => dialog('Add user', (b, close) => { const n = h('input', { autocomplete: 'off' }), p = h('input', { type: 'password', autocomplete: 'new-password' }), r = h('select', h('option', { value: 'viewer' }, 'Viewer: can watch and play back'), h('option', { value: 'admin' }, 'Administrator: can change everything')); const go = h('button.primary', { onclick: () => attempt(async () => { await api('POST', '/users', { username: n.value, password: p.value, role: r.value }); paintU(await api('GET', '/users')); close(); }, go) }, 'Add user'); b.append(f('Username', n), f('Password', p, 'At least 8 characters'), f('Role', r), h('div.acts', go)); }) }, icon('plus'), 'Add user');
     const upd = h('div.form'), auto = check('Check for updates automatically', s.checkUpdates, { onchange: () => attempt(async () => { await api('PUT', '/settings', { checkUpdates: auto.i.checked }); toast(auto.i.checked ? 'Lookout checks twice a day' : 'Automatic checks are off'); }) });
@@ -200,7 +239,8 @@ export function settingsView(root) {
       h('div.acts', chk, u.available && h('a.btn', { href: u.url, target: '_blank', rel: 'noopener' }, 'View on GitHub')));
     const chk = h('button', { onclick: () => attempt(async () => paintUp(await api('POST', '/update/check')), chk) }, 'Check now');
     paintUp(up);
-    rest.append(h('section.sect', h('h2', 'Updates'), upd, auto.el), h('section.sect', h('h2', 'Storage limits'), h('div.two', f('Most space for recordings (GB)', max, '0 means no fixed limit'), f('Always keep free (%)', free, 'The oldest footage is removed first')), h('div.acts', b1)),
+    const recording = h('section.sect', { oninput: () => estimate(), onchange: () => estimate() }, h('h2', 'Recording'), rec.el, h('div.two', f('Record', how), f('Keep recordings for', keep.el), f('Keep detections for', keepD.el), h('span')), guess, own, h('div.two', f('Most space for recordings (GB)', max, '0 means no fixed limit'), f('Always keep free (%)', free, 'The oldest footage is removed first')), h('div.acts', b1, h('button.danger', { onclick: () => deleteRecordings() }, 'Delete all recordings')));
+    estimate(); rest.append(recording, h('section.sect', h('h2', 'Updates'), upd, auto.el),
       h('section.sect', h('h2', 'Users'), ul, h('div.acts', addU)), ...account());
   }); else rest.append(...account());
   return () => clearInterval(t);

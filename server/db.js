@@ -32,6 +32,16 @@ CREATE INDEX IF NOT EXISTS ev_start ON events(start);
 db.exec(`CREATE TABLE IF NOT EXISTS alarms (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, enabled INTEGER NOT NULL, config TEXT NOT NULL, last INTEGER)`);
 if (!db.prepare('PRAGMA table_info(cameras)').all().some((c) => c.name === 'onvif')) db.exec("ALTER TABLE cameras ADD COLUMN onvif TEXT NOT NULL DEFAULT ''");
 if (!db.prepare('PRAGMA table_info(events)').all().some((c) => c.name === 'activity')) db.exec("ALTER TABLE events ADD COLUMN activity TEXT NOT NULL DEFAULT '{}'");
+// Cameras that still have the old standard values follow the general settings from now on.
+if (db.prepare('PRAGMA user_version').get().user_version < 1) {
+  for (const r of db.prepare('SELECT id,config FROM cameras').all()) {
+    const c = JSON.parse(r.config);
+    if ((c.recording ?? 'always') !== 'always' || (c.retentionDays ?? 30) !== 30) continue;
+    c.recording = 'default'; delete c.retentionDays;
+    db.prepare('UPDATE cameras SET config=? WHERE id=?').run(JSON.stringify(c), r.id);
+  }
+  db.exec('PRAGMA user_version = 1');
+}
 // Events left open by a crash or power cut never got an end time.
 db.exec('UPDATE events SET end = start + 10000 WHERE end IS NULL');
 
@@ -42,6 +52,10 @@ export const get = (sql, ...a) => stmt(sql).get(...a);
 export const run = (sql, ...a) => stmt(sql).run(...a);
 
 const DEFAULTS = {
+  recordingEnabled: true, // off: nothing is recorded, live view and detections go on
+  recording: 'always',    // or 'events'
+  retentionDays: 30,
+  detectionDays: 0,       // 0 = as long as recordings
   maxStorageGB: 0,      // 0 = use the disk until only minFreePercent is left
   minFreePercent: 10,
   checkUpdates: true,

@@ -1,6 +1,6 @@
 {
   "name": "lookout-nvr",
-  "version": "1.4.2",
+  "version": "1.5.0",
   "description": "Self-hosted camera recorder with live view, timeline playback and smart detections",
   "type": "module",
   "private": true,

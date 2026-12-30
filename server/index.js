@@ -9,9 +9,10 @@ import { all, get, getSettings, run, saveSettings } from './db.js';
 import { bus } from './bus.js';
 import * as auth from './auth.js';
 import { DEFAULT_CONFIG, eventJson, probe } from './camera.js';
-import { addCamera, cameras, deleteCamera, orderCameras, startAll, stopAll, updateCamera } from './manager.js';
+import { FOREVER, plan, tooOld } from './plan.js';
+import { addCamera, cameras, changeSettings, deleteCamera, orderCameras, startAll, stopAll, updateCamera } from './manager.js';
 import { exportClip, play, still } from './playback.js';
-import { diskUsage, removeEvents, sweep } from './storage.js';
+import { diskUsage, removeAll, removeEvents, sweep } from './storage.js';
 import { detector, initDetector } from './detect.js';
 import { backupOnUpgrade, checkUpdate, scheduleUpdates, update, VERSION } from './update.js';
 import { discover, streams } from './onvif.js';
@@ -59,8 +60,8 @@ function alarmInput(b) {
 function cameraInput(b, cam) {
   const c = { ...DEFAULT_CONFIG, ...cam?.config }, i = b.config || {};
   for (const k of ['enabled', 'audio', 'transcode']) if (k in i) c[k] = !!i[k];
-  if ('recording' in i) c.recording = ['always', 'events', 'never'].includes(i.recording) ? i.recording : bad('Unknown recording mode');
-  if ('retentionDays' in i) c.retentionDays = num(i.retentionDays, 'Retention', 1, 3650);
+  if ('recording' in i) c.recording = ['default', 'always', 'events', 'never'].includes(i.recording) ? i.recording : bad('Unknown recording mode');
+  if ('retentionDays' in i) { if (i.retentionDays === null) delete c.retentionDays; else c.retentionDays = num(i.retentionDays, 'The number of days', 1, FOREVER); }
   if ('sensitivity' in i) c.sensitivity = num(i.sensitivity, 'Sensitivity', 1, 100);
   if ('detections' in i) c.detections = TYPES.filter((t) => Array.isArray(i.detections) && i.detections.includes(t));
   if ('zones' in i) {
@@ -75,8 +76,19 @@ function cameraInput(b, cam) {
     onvif: 'onvif' in b ? onvifUrl(b.onvif, cam?.onvif) : cam?.onvif || '',
   };
 }
+function settingsInput(body) {
+  const s = {};
+  if ('recordingEnabled' in body) s.recordingEnabled = !!body.recordingEnabled;
+  if ('recording' in body) s.recording = ['always', 'events'].includes(body.recording) ? body.recording : bad('Unknown recording mode');
+  if ('retentionDays' in body) s.retentionDays = num(body.retentionDays, 'The number of days', 1, FOREVER);
+  if ('detectionDays' in body) s.detectionDays = body.detectionDays === 0 ? 0 : num(body.detectionDays, 'The number of days', 1, FOREVER);
+  if ('maxStorageGB' in body) s.maxStorageGB = num(body.maxStorageGB, 'Storage limit', 0, 1e6);
+  if ('minFreePercent' in body) s.minFreePercent = num(body.minFreePercent, 'Free space', 1, 90);
+  if ('checkUpdates' in body) s.checkUpdates = !!body.checkUpdates;
+  return s;
+}
 const cameraJson = (c, admin) => ({ id: c.id, name: c.name, status: c.status, error: admin ? c.error : '', info: c.info, bitrate: c.bitrate, onlineSince: c.onlineSince || null, hasSub: !!c.sub && !c.subFailed,
-  ptz: !!c.ptz, config: c.config, ...(admin && { onvif: maskUrl(c.onvif), ptzError: c.ptzError || '', main: maskUrl(c.main), sub: maskUrl(c.sub), subFailed: !!c.subFailed }) });
+  ptz: !!c.ptz, config: c.config, plan: plan(c.config), ...(admin && { onvif: maskUrl(c.onvif), ptzError: c.ptzError || '', main: maskUrl(c.main), sub: maskUrl(c.sub), subFailed: !!c.subFailed }) });
 
 // ---- routes: [method, pattern, access, handler] ----
 const cam = (id) => cameras.get(Number(id)) || (() => { throw new HttpError(404, 'This camera no longer exists'); })();
@@ -208,14 +220,11 @@ const routes = [
   ['GET', '/api/update', 'admin', () => update],
   ['POST', '/api/update/check', 'admin', () => checkUpdate()],
   ['GET', '/api/settings', 'admin', () => publicSettings()],
-  ['PUT', '/api/settings', 'admin', ({ body }) => {
-    const s = {};
-    if ('maxStorageGB' in body) s.maxStorageGB = num(body.maxStorageGB, 'Storage limit', 0, 1e6);
-    if ('minFreePercent' in body) s.minFreePercent = num(body.minFreePercent, 'Free space', 1, 90);
-    if ('checkUpdates' in body) s.checkUpdates = !!body.checkUpdates;
-    saveSettings(s); sweep();
-    return publicSettings();
-  }],
+  ['PUT', '/api/settings', 'admin', async ({ body }) => { const s = settingsInput(body); await changeSettings(() => saveSettings(s)); sweep(); return publicSettings(); }],
+  // How much would be removed at once by these settings, to warn before saving.
+  ['POST', '/api/settings/check', 'admin', ({ body }) => tooOld([...cameras.values()], { ...getSettings(), ...settingsInput(body) })],
+  ['POST', '/api/cameras/:id/check', 'admin', ({ p, body }) => { const c = cam(p.id); return tooOld([{ id: c.id, config: cameraInput(body, c).config }]); }],
+  ['POST', '/api/recordings/delete', 'admin', async ({ body }) => { await removeAll(body.camera ? cam(body.camera).id : null, !!body.detections); bus.emit('push', { type: 'cameras' }); return {}; }],
 
   ['GET', '/api/users', 'admin', () => all('SELECT id,username,role,created FROM users ORDER BY id')],
   ['POST', '/api/users', 'admin', async ({ body }) => {

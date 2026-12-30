@@ -1,5 +1,11 @@
 # Changes
 
+## 1.5.0
+
+- Settings has a new Recording section for all cameras: turn recording off completely, record all the time or only around detections, and choose how long recordings and detections are kept, up to “until the disk is full”.
+- It shows how much space your choice needs, asks before a shorter period removes stored footage, and can delete all recordings.
+- Every camera follows these settings, or gets its own under Devices.
+
 ## 1.4.2
 
 - Rain, insects and noise no longer count as motion: something has to travel through the picture for about a second. In heavy rain it is followed for longer.

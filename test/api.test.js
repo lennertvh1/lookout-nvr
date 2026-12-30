@@ -102,6 +102,19 @@ test('privacy zones are black in what is stored', async () => {
   const light = (x) => execFileSync('ffmpeg', ['-v', 'error', '-i', clip, '-vf', `crop=iw/2-16:ih:${x}:0,scale=1:1`, '-frames:v', '1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-'])[0];
   assert.ok(light(0) <= 18, `masked half is ${light(0)}`); assert.ok(light('iw/2+16') > 90);
 });
+test('recording can be turned off for all cameras, while live view goes on', async () => {
+  const count = async () => { const n = Date.now(), t = (await call('GET', `/api/cameras/${cam}/timeline?start=${n - 6e5}&end=${n}`, null, admin)).data; return t.ranges.at(-1)?.[1] || 0; };
+  assert.equal((await call('PUT', '/api/settings', { recordingEnabled: false }, viewer)).status, 403);
+  assert.equal((await call('PUT', '/api/settings', { retentionDays: 0 }, admin)).status, 400);
+  assert.deepEqual((await call('POST', '/api/settings/check', { retentionDays: 1 }, admin)).data, { bytes: 0, detections: 0 });
+  assert.equal((await call('PUT', '/api/settings', { recordingEnabled: false }, admin)).data.recordingEnabled, false);
+  const one = async () => (await call('GET', '/api/cameras', null, admin)).data.find((c) => c.id === cam);
+  const c = await until(async () => { const x = await one(); return x.status === 'online' && x; });
+  assert.equal(c.plan.mode, 'never');
+  const end = await count(); await new Promise((r) => setTimeout(r, 12500)); assert.equal(await count(), end);
+  await call('PUT', '/api/settings', { recordingEnabled: true }, admin);
+  await until(async () => await count() > end);
+});
 test('stopping saves the last seconds of video', async () => {
   const before = Date.now();
   srv.kill(); await new Promise((r) => srv.once('exit', r));
@@ -125,4 +138,13 @@ test('storage: age, disk budget and detections-only rules', async () => {
   saveSettings({ maxStorageGB: 1 }); await sweep(now);
   assert.deepEqual(all('SELECT start FROM segments WHERE camera_id=1').map((r) => r.start), [now - 36e5]);
   assert.equal(fs.readdirSync(path.join(RECORDINGS, '1')).length, 1);
+  // A camera without its own settings follows the general ones; detections can be kept for longer than video.
+  const { tooOld } = await import('../server/plan.js'), { removeAll } = await import('../server/storage.js');
+  saveSettings({ maxStorageGB: 0, retentionDays: 3, detectionDays: 10 }); cameras.set(3, { id: 3, config: { recording: 'default' } }); run("INSERT INTO cameras(id,name,main_url,config,created) VALUES(3,'c','x','{}',0)");
+  for (const d of [1, 2, 5, 12]) { add(3, now - d * 864e5, 100); run('INSERT INTO events(camera_id,start,end,type) VALUES(3,?,?,?)', now - d * 864e5, now - d * 864e5 + 1000, 'motion'); }
+  const n = (t) => all(`SELECT start FROM ${t} WHERE camera_id=3`).length;
+  await sweep(now); assert.deepEqual([n('segments'), n('events')], [2, 3]);
+  assert.deepEqual(tooOld([cameras.get(3)], { recordingEnabled: true, recording: 'always', retentionDays: 1, detectionDays: 0 }, now + 60000), { bytes: 200, detections: 3 });
+  saveSettings({ recordingEnabled: false }); await sweep(now); assert.equal(n('segments'), 2, 'turning off does not delete');
+  await removeAll(3, true); assert.deepEqual([n('segments'), n('events')], [0, 0]); assert.equal(all('SELECT 1 FROM segments WHERE camera_id=1').length, 1);
 });

@@ -6,6 +6,7 @@ A self-hosted camera recorder for your own network, in the style of UniFi Protec
 
 - **Live**: a grid of all cameras with about one second of delay. Drag tiles to reorder them.
 - **Timeline**: continuous recording. Drag to scrub, scroll to zoom, click a detection to jump to it. Speeds from 0.25× to 8×.
+- **Your recording rules**: all the time, only around detections or not at all, with your own periods for recordings and detections, for all cameras or per camera.
 - **Detections**: people, vehicles, animals and plain motion, each with a picture. Recognition runs locally on the processor.
 - **Playback**: up to nine cameras at the same moment.
 - **Zones**: draw areas where movement counts, areas to ignore, and privacy areas that are blacked out before anything is stored.

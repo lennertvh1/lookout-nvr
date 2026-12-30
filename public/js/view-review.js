@@ -52,7 +52,7 @@ export function reviewView(root, _, q) {
   playB.classList.add('playb');
   const jump = (d) => { const e = tl.nextEvent(clock, d); if (e) seek(e.start - 2000); else toast(d > 0 ? 'No later detections' : 'No earlier detections on this day'); };
   const date = h('input', { type: 'date', 'aria-label': 'Go to date', onchange: () => { if (!date.value) return; const [y, m, d] = date.value.split('-').map(Number), n = new Date(clock); seek(new Date(y, m - 1, d, n.getHours(), n.getMinutes()).getTime()); } });
-  root.append(h('div.review', h('div.bar', h('h1', 'Playback'), h('span.grow'), chips, date), h('div.wallbox', wall),
+  root.append(h('div.review', h('div.bar', h('h1', 'Playback'), state.cameras.every((c) => c.plan.mode === 'never') && h('span.dim', 'Recording is off'), h('span.grow'), chips, date), h('div.wallbox', wall),
     h('div.dock', h('div.controls', iconBtn('prev', 'Previous detection', () => jump(-1)), iconBtn('back10', 'Back 10 seconds', () => seek(clock - 1e4)), playB, iconBtn('fwd10', 'Forward 10 seconds', () => seek(clock + 1e4)), iconBtn('next', 'Next detection', () => jump(1)), speed, h('span.gap'), stamp, h('span', { style: 'width:10px' }), zoomBox), tlBox)));
   build(); const ro = new ResizeObserver(() => fitWall(wall, ids.length)); ro.observe(wall.parentElement);
 

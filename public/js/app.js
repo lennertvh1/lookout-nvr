@@ -38,9 +38,9 @@ async function paintSys() {
   if (!sysbox) return;
   const s = await api('GET', '/system').catch(() => null); if (!s) return;
   const n = state.cameras.length, up = state.cameras.filter((c) => c.status === 'online').length, d = s.disk;
-  sysbox.replaceChildren(h('div.row', h('span.state', h(`span.dot.${up === n ? 'online' : 'offline'}`), n ? `${up} of ${n} online` : 'No cameras')), h('div.meter', h('i', { style: `width:${(d.total - d.free) / d.total * 100}%` })), h('div.row.dim.num', h('span', `${fmt.bytes(d.free)} free`), h('span', `of ${fmt.bytes(d.total)}`)));
+  sysbox.replaceChildren(...[h('div.row', h('span.state', h(`span.dot.${up === n ? 'online' : 'offline'}`), n ? `${up} of ${n} online` : 'No cameras')), h('div.meter', h('i', { style: `width:${(d.total - d.free) / d.total * 100}%` })), h('div.row.dim.num', h('span', `${fmt.bytes(d.free)} free`), h('span', `of ${fmt.bytes(d.total)}`)), n > 0 && state.cameras.every((c) => c.plan.mode === 'never') && h('div.row.dim', 'Recording is off')].filter(Boolean));
 }
-setInterval(paintSys, 60000); on('status', () => { clearTimeout(paintSys.t); paintSys.t = setTimeout(paintSys, 800); });
+setInterval(paintSys, 60000); on('cameras', () => { clearTimeout(paintSys.t); paintSys.t = setTimeout(paintSys, 800); }); on('status', () => { clearTimeout(paintSys.t); paintSys.t = setTimeout(paintSys, 800); });
 
 async function start() {
   await loadCameras();

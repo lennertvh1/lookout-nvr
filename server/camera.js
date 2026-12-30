@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { DATA, HWACCEL, RECORDINGS, ROOT, RUN, SEGMENT_SECONDS, THUMBS } from './config.js';
 import { get, run } from './db.js';
+import { plan } from './plan.js';
 import { bus } from './bus.js';
 import { Fmp4Splitter } from './fmp4.js';
 import { FRAME, FRAME_BYTES, insidePolygon, MotionDetector } from './motion.js';
@@ -14,7 +15,7 @@ import { Onvif } from './onvif.js';
 import { detect, detector } from './detect.js';
 
 export const DEFAULT_CONFIG = {
-  enabled: true, recording: 'always', retentionDays: 30, sensitivity: 50,
+  enabled: true, recording: 'default', sensitivity: 50,
   detections: ['motion', 'person', 'vehicle', 'animal'], zones: [], audio: true, transcode: false,
 };
 const FPS = 5;
@@ -190,7 +191,7 @@ export class Camera {
     const tag = copy && info.codec === 'hevc' ? ['-tag:v', 'hvc1'] : [];
     const video = copy ? ['-c:v', 'copy'] : ['-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-crf', '23',
       '-g', String((info.fps || 15) * 2), '-sc_threshold', '0'];
-    const recording = record && config.recording !== 'never';
+    const recording = record && plan(config).mode !== 'never';
     // With privacy zones every output takes its video from the masked picture, never from the camera directly.
     let graph = '', pads = 0;
     const source = (filter) => {
