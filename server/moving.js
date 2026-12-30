@@ -3,7 +3,7 @@
 
 // Groups changed cells into spots and follows each spot from picture to picture.
 export class Tracks {
-  constructor(cols, rows) { Object.assign(this, { cols, rows, list: [] }); }
+  constructor(cols, rows) { Object.assign(this, { cols, rows, list: [], stray: 0 }); }
   #spots(cells) {
     const { cols, rows } = this, done = new Uint8Array(cells.length), out = [];
     for (let i = 0; i < cells.length; i++) {
@@ -26,20 +26,23 @@ export class Tracks {
   // Returns the spots seen now: `maybe` were there before, `sure` have also travelled in one direction for long enough.
   step(cells, now) {
     this.list = this.list.filter((t) => now - t.last <= 500);
-    const free = new Set(this.list), maybe = [], sure = [];
+    // The more loose spots there are, the longer something has to be followed.
+    const free = new Set(this.list), maybe = [], sure = [], need = 6 + Math.round(Math.min(5, this.stray * 2));
+    let loose = 0;
     for (const s of cells ? this.#spots(cells) : []) {
-      let best = null, near = 3;
+      let best = null, near = 2;
       for (const t of free) {
         const p = t.spot, gap = Math.max(p.x0 - s.x1, s.x0 - p.x1, p.y0 - s.y1, s.y0 - p.y1), ratio = p.own.length / s.own.length;
         if (gap < near && ratio < 5 && ratio > 0.2) { near = gap; best = t; }
       }
-      if (best) free.delete(best); else this.list.push(best = { first: now, x: s.x, y: s.y, hits: 0, far: 0, path: 0, spot: s });
+      if (best) free.delete(best); else loose++, this.list.push(best = { first: now, x: s.x, y: s.y, hits: 0, far: 0, path: 0, spot: s });
       best.path += Math.hypot(s.x - best.spot.x, s.y - best.spot.y);
       best.spot = s; best.last = now; best.hits++;
       best.far = Math.max(best.far, Math.hypot(s.x - best.x, s.y - best.y));
       if (best.hits >= 2) maybe.push(best);
-      if (best.hits >= 4 && now - best.first >= 600 && best.far >= 2 && best.far > best.path * 0.4) sure.push(best);
+      if (best.hits >= need && best.far >= 2 && best.far > best.path * 0.6 && best.hits * 200 >= (now - best.first) * 0.8) sure.push(best);
     }
+    this.stray += (loose - this.stray) * 0.05;
     return { maybe, sure };
   }
 }

@@ -38,7 +38,8 @@ export class MotionDetector {
       this.mask[r * this.cols + c] = m;
     }
   }
-  process(frame) {
+  // The brightness of every cell.
+  luma(frame) {
     const { cols, rows } = this;
     const luma = new Float32Array(cols * rows);
     for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
@@ -49,6 +50,11 @@ export class MotionDetector {
       }
       luma[r * cols + c] = sum / 16;
     }
+    return luma;
+  }
+  process(frame) { return this.compare(this.luma(frame)); }
+  compare(luma) {
+    const { cols, rows } = this;
     const none = { active: false, score: 0, cells: null, zones: [], box: null };
     if (!this.bg) { this.bg = luma; return none; }
     const cells = new Uint8Array(cols * rows);
