@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { addMoment } from '../server/camera.js';
 import { Fmp4Splitter } from '../server/fmp4.js';
 import { FRAME, FRAME_BYTES, insidePolygon, MotionDetector } from '../server/motion.js';
+import { Objects, Watch } from '../server/moving.js';
 import { Onvif, parseProbeMatch, streams } from '../server/onvif.js';
 
 const encode = (codec, extra) => execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=10:d=4', '-f', 'lavfi', '-i', 'sine=d=4', '-c:v', codec, ...extra, '-pix_fmt', 'yuv420p', '-c:a', 'aac',
@@ -34,8 +35,6 @@ test('motion: finds a moving block, with its position', () => {
   const r = m.process(frame([[200, 100, 48, 48, 220]]));
   assert.equal(r.active, true);
   assert.ok(Math.abs(r.box[0] - 200 / 416) < 0.03);
-  assert.ok(m.movingCellsIn(r.cells, r.box) >= 30);
-  assert.equal(m.movingCellsIn(r.cells, [0, 0, 0.2, 0.2]), 0);
 });
 test('motion: a light switched on is not motion', () => {
   const m = new MotionDetector({ width: 1280, height: 720 });
@@ -98,4 +97,25 @@ test('ONVIF: signs in and lists streams, largest first', async (t) => {
   assert.deepEqual(s.map((x) => x.width), [2560, 640]);
   assert.equal(s[0].url, 'rtsp://admin:p%40ss@10.0.0.5/x?a=1&b=m');
   await assert.rejects(streams(url, 'admin', 'wrong'), /refused/);
+});
+
+const run = (pictures, watch) => pictures.map((p, i) => watch.frame(frame(p), i * 200).moving);
+const watcher = () => new Watch(new MotionDetector({ width: 1280, height: 720 }));
+test('moving: something that travels counts, rain and a flickering spot do not', () => {
+  const walk = run([[], [], ...Array.from({ length: 12 }, (_, i) => [[40 + i * 14, 100, 24, 48, 220]])], watcher());
+  assert.ok(walk.some(Boolean)); assert.ok(walk.find(Boolean).box[2] < 0.6);
+  let n = 7; const drop = () => [(n = (n * 16807) % 2147483647) % 390, (n = (n * 16807) % 2147483647) % 190];
+  assert.ok(!run([[], [], ...Array.from({ length: 200 }, () => [[...drop(), 16, 40, 230], [...drop(), 24, 24, 230]])], watcher()).some(Boolean));
+  assert.ok(!run([[], [], ...Array.from({ length: 40 }, (_, i) => (i % 3 ? [[200, 100, 32, 32, 220]] : []))], watcher()).some(Boolean));
+});
+test('moving: a parked car is not reported, also when partly hidden; driving off and arriving is', () => {
+  const o = new Objects(), car = (x0, y0, x1, y1, d = 0) => [{ label: 'vehicle', score: 0.6, box: [x0 + d, y0 - d, x1 - d, y1] }];
+  let t = 0;
+  for (let i = 0; i < 50; i++) assert.equal(o.see(car(0.04, 0.39, 0.64, 0.99, (i % 3) / 200), t += 400).length, 0);
+  assert.equal(o.see(car(0.25, 0.39, 0.63, 0.98), t += 400).length, 0, 'someone stands in front of it');
+  assert.equal(o.see(car(0.04, 0.39, 0.64, 0.99), t += 36e5).length, 0, 'an hour later');
+  let seen = 0; for (let i = 1; i < 12; i++) seen += o.see(car(0.04 + i * 0.04, 0.39, Math.min(1, 0.64 + i * 0.04), 0.99), t += 400).length;
+  assert.ok(seen >= 5, `drives off (${seen})`);
+  seen = 0; for (let i = 0; i < 8; i++) seen += o.see(car(0.85 - i * 0.05, 0.1, 0.99 - i * 0.05, 0.25), t += 400).length;
+  assert.ok(seen >= 6, `arrives (${seen})`);
 });

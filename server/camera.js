@@ -9,6 +9,7 @@ import { get, run } from './db.js';
 import { bus } from './bus.js';
 import { Fmp4Splitter } from './fmp4.js';
 import { FRAME, FRAME_BYTES, insidePolygon, MotionDetector } from './motion.js';
+import { Watch } from './moving.js';
 import { Onvif } from './onvif.js';
 import { detect, detector } from './detect.js';
 
@@ -134,7 +135,8 @@ export class Camera {
       await fsp.mkdir(this.dir, { recursive: true });
       const small = subInfo || info;
       this.motion = new MotionDetector({ width: small.width, height: small.height, ...this.config });
-      this.lastData = Date.now(); this.segEnd = 0; this.active = 0;
+      if (this.watch) this.watch.use(this.motion); else this.watch = new Watch(this.motion);
+      this.lastData = Date.now(); this.segEnd = 0;
       if (subInfo) { this.#spawn(this.main, info, 'high', true, false, gen); this.#spawn(this.sub, subInfo, 'low', false, true, gen); }
       else this.#spawn(this.main, info, 'high', true, true, gen);
     } catch (e) { if (gen === this.gen && !this.stopped) this.#retry(e.message); }
@@ -288,31 +290,31 @@ export class Camera {
   #frame(frame) {
     const now = Date.now(), wants = this.config.detections;
     if (!wants.length) return;
-    const m = this.motion.process(frame);
-    this.active = m.active ? this.active + 1 : 0;
-    const ev = this.event;
+    const ev = this.event, watch = this.watch;
     if (ev && (now - ev.last > EVENT_IDLE || now - ev.start > EVENT_MAX)) this.#closeEvent(ev.last + 1000);
-    if (!m.active) return;
-    if (!this.event) {
-      if (this.active < 3) return; // ignore single-frame flicker
-      this.event = { start: now - 600, last: now, labels: {}, zones: new Set(), score: 0, box: null, id: null, seen: {}, activity: {}, nextAi: 0 };
+    const { moving, maybe, look } = watch.frame(frame, now);
+    if (moving) {
+      const e = this.#open(now, moving.start);
+      e.last = now;
+      addMoment(e.activity, 'motion', now, 1000);
+      moving.zones.forEach((z) => e.zones.add(z));
+      if (wants.includes('motion')) this.#publish(e, 'motion', moving.score, moving.box, moving.zones);
     }
-    const e = this.event;
-    e.last = now;
-    addMoment(e.activity, 'motion', now, 1000);
-    m.zones.forEach((z) => e.zones.add(z));
-    if (wants.includes('motion')) this.#publish(e, 'motion', m.score, m.box, m.zones);
-    if (detector.ready && now >= e.nextAi && wants.some((w) => w !== 'motion')) {
-      e.nextAi = now + 400;
-      const motion = this.motion, shot = fsp.readFile(this.snapshot).catch(() => null); // the picture that belongs to this frame
-      detect(frame, motion.contentW, motion.contentH).then((found) => {
-        if (!found || this.event !== e) return;
-        for (const f of found) if (wants.includes(f.label) && !motion.isIgnored(f.box) && motion.movingCellsIn(m.cells, f.box) >= 2) {
-          addMoment(e.activity, f.label, now, 2500);
-          this.#publish(e, f.label, f.score, f.box, motion.zonesAt(f.box), shot);
-        }
-      });
-    }
+    if (!look || !detector.ready || !wants.some((w) => w !== 'motion')) return;
+    const { motion } = this, shot = maybe.length ? fsp.readFile(this.snapshot).catch(() => null) : null; // the picture that belongs to this frame
+    detect(frame, motion.contentW, motion.contentH, 0.3).then((found) => {
+      if (!found) { watch.nextCalm = 0; return; }
+      if (watch !== this.watch || motion !== this.motion || this.stopped) return;
+      for (const f of watch.found(found, maybe, now)) if (wants.includes(f.label) && !motion.isIgnored(f.box)) {
+        const e = this.#open(now, now);
+        e.last = Math.max(e.last, now);
+        addMoment(e.activity, f.label, now, 2500);
+        this.#publish(e, f.label, f.score, f.box, motion.zonesAt(f.box), shot);
+      }
+    });
+  }
+  #open(now, start) {
+    return (this.event ||= { start: Math.max(start, now - 2000), last: now, labels: {}, zones: new Set(), score: 0, box: null, id: null, seen: {}, activity: {} });
   }
   #publish(e, label, score, box, zonesNow, shot) {
     const type = PRIORITY.find((p) => p === label || p in e.labels);

@@ -76,14 +76,17 @@ export class MotionDetector {
       box: [x0 / cols, y0 / rows, (x1 + 1) / cols, (y1 + 1) / rows],
     };
   }
+  // Zones, box and size of a group of cells.
+  describe(own) {
+    let bits = 0, x0 = this.cols, y0 = this.rows, x1 = 0, y1 = 0;
+    for (const i of own) {
+      const c = i % this.cols, r = (i / this.cols) | 0; bits |= this.mask[i];
+      if (c < x0) x0 = c; if (c > x1) x1 = c; if (r < y0) y0 = r; if (r > y1) y1 = r;
+    }
+    return { score: Math.min(1, own.length / (this.cols * this.rows * 0.15)), zones: this.zones.filter((_, i) => bits & (1 << i)).map((z) => z.name),
+      box: [x0 / this.cols, y0 / this.rows, (x1 + 1) / this.cols, (y1 + 1) / this.rows] };
+  }
   // Where an object stands: the middle of the bottom edge of its box.
   zonesAt([x0, , x1, y1]) { const x = (x0 + x1) / 2, y = Math.min(0.999, y1); return this.zones.filter((z) => insidePolygon(x, y, z.points)).map((z) => z.name); }
   isIgnored([x0, y0, x1, y1]) { const x = (x0 + x1) / 2, y = Math.min(0.999, y1); return this.ignored.some((z) => insidePolygon(x, y, z.points) || insidePolygon(x, (y0 + y1) / 2, z.points)); }
-  // How many moving cells fall inside a normalised box: separates a passing car from a parked one.
-  movingCellsIn(cells, [bx0, by0, bx1, by1]) {
-    let n = 0;
-    for (let r = Math.floor(by0 * this.rows); r < Math.min(this.rows, by1 * this.rows); r++)
-      for (let c = Math.floor(bx0 * this.cols); c < Math.min(this.cols, bx1 * this.cols); c++) n += cells[r * this.cols + c];
-    return n;
-  }
 }
