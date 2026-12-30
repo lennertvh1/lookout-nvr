@@ -1,6 +1,7 @@
 // Camera management and settings.
 import { api, camera, isAdmin, loadCameras, on, state } from './api.js';
 import { attempt, confirmBox, dialog, fmt, h, icon, iconBtn, toast, TYPES } from './ui.js';
+import { LivePlayer } from './player.js';
 import { emptyState } from './views-watch.js';
 
 const STATUS = { connecting: 'Connecting', offline: 'Offline', disabled: 'Turned off', online: 'Online' };
@@ -11,20 +12,53 @@ const check = (label, checked, props) => { const i = h('input', { type: 'checkbo
 const typeChecks = (sel) => { const m = Object.entries(TYPES).map(([k, t]) => [k, check(t, sel.includes(k))]); return { els: m.map(([, c]) => c.el), get: () => m.filter(([, c]) => c.i.checked).map(([k]) => k) }; };
 const codec = (i) => (i ? `${i.width}×${i.height} ${i.codec === 'hevc' ? 'H.265' : i.codec === 'h264' ? 'H.264' : i.codec.toUpperCase()}` : 'Unknown format');
 
-export function camerasView(root, _, q) {
-  const list = h('div.list');
-  const paint = () => {
-    if (!state.cameras.length) { list.className = ''; return list.replaceChildren(emptyState()); }
-    list.className = 'list';
-    list.replaceChildren(...state.cameras.map((c) => h(isAdmin() ? 'a.item' : 'div.item', isAdmin() ? { href: `#/cameras/${c.id}` } : {},
-      h('span.pic', c.status === 'online' && h('img', { src: `/api/cameras/${c.id}/snapshot.jpg?${Date.now()}`, alt: '', onerror: (e) => e.target.remove() })), h('span.grow', h('b', c.name), h('div', stateTag(c)), c.status === 'offline' && c.error && h('div.dim', c.error)),
-      h('span.facts', h('div', codec(c.info)), h('div.dim.num', c.info?.fps ? `${c.info.fps} fps, ${(c.bitrate / 1e6).toFixed(1)} Mbit/s` : '')), h('span.facts', h('div', `Record: ${MODES[c.config.recording].toLowerCase()}`), h('div.dim', `Keep ${c.config.retentionDays} days`)))));
+const host = (u) => { try { return new URL(u.replace(/^\w+:/, 'http:')).hostname; } catch { return ''; } };
+const address = (c) => (c.main?.startsWith('demo:') ? 'Demo camera' : host(c.main || ''));
+const ago = (t) => { const m = Math.floor((Date.now() - t) / 6e4); return m < 1 ? 'Less than a minute' : m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${Math.floor(m / 1440)} d ${Math.floor(m % 1440 / 60)} h`; };
+const rate = (c) => (c.status === 'online' && c.bitrate ? `${(c.bitrate / 1e6).toFixed(1)} Mbit/s` : '');
+
+// All devices in a table; choosing one opens its settings beside it.
+export function camerasView(root, id, q) {
+  const body = h('div.scroll'), panelBox = h('aside.panel', { hidden: true, 'aria-label': 'Device settings' }), pics = new Map(), count = h('span.dim');
+  let sel = null, panel = null, stats = {}, filter = 'all', pictures = 0;
+  const search = h('input', { type: 'search', placeholder: 'Search name or address', 'aria-label': 'Search devices', oninput: () => paint() });
+  const filters = h('div.chips', [['all', 'All'], ['online', 'Online'], ['offline', 'Needs attention']].map(([k, t]) => h('button.chip', { 'aria-pressed': String(k === filter), onclick: (e) => { filter = k; [...filters.children].forEach((x) => x.setAttribute('aria-pressed', String(x === e.currentTarget))); paint(); } }, t)));
+  const picture = (c) => {
+    let p = pics.get(c.id); if (!p) pics.set(c.id, (p = { img: h('img', { alt: '', onerror: () => { p.img.style.visibility = 'hidden'; }, onload: () => { p.img.style.visibility = ''; } }), n: -1 }));
+    if (c.status === 'online' && p.n !== pictures) { p.n = pictures; p.img.src = `/api/cameras/${c.id}/snapshot.jpg?${Date.now()}`; }
+    return h('span.pic', p.img);
   };
-  root.append(h('div.bar', h('h1.grow', 'Cameras'), isAdmin() && h('button.primary', { onclick: addDialog }, icon('plus'), 'Add camera')), h('div.page', list));
-  paint();
+  const paint = () => {
+    if (!state.cameras.length) return body.replaceChildren(emptyState());
+    const text = search.value.trim().toLowerCase();
+    const rows = state.cameras.filter((c) => (filter === 'all' || (filter === 'online' ? c.status === 'online' : ['offline', 'connecting'].includes(c.status))) && `${c.name} ${address(c)}`.toLowerCase().includes(text));
+    count.textContent = `${state.cameras.filter((c) => c.status === 'online').length} of ${state.cameras.length} online`;
+    const focused = document.activeElement?.closest?.('tr')?.dataset.id;
+    body.replaceChildren(rows.length ? h('table.devices', h('thead', h('tr', ['Device', 'Status', 'Address', 'Video', 'Data rate', 'Recording', 'Storage'].map((t) => h('th', { scope: 'col' }, t)))), h('tbody', rows.map((c) => {
+      const s = stats[c.id], open = () => select(c.id);
+      return h('tr', { data: { id: c.id }, 'aria-selected': String(sel === c.id), onclick: open }, h('td', h('div.dev', picture(c), isAdmin() ? h('button.link', { onclick: (e) => { e.stopPropagation(); open(); } }, c.name) : h('b', c.name))),
+        h('td', stateTag(c), c.status === 'online' && c.onlineSince && h('div.dim', ago(c.onlineSince))), h('td', address(c)), h('td.num', c.info ? codec(c.info) : '', c.info?.fps ? h('div.dim', `${c.info.fps} fps`) : ''), h('td.num', rate(c)),
+        h('td', MODES[c.config.recording], h('div.dim', `Keep ${c.config.retentionDays} days`)), h('td.num', s ? fmt.bytes(s.bytes) : 'None'));
+    }))) : h('p.dim', { style: 'padding:20px 0' }, 'No device matches your search.'));
+    if (focused) body.querySelector(`tr[data-id="${focused}"] .link`)?.focus({ preventScroll: true });
+  };
+  async function select(next) {
+    if (!isAdmin()) { location.hash = `#/camera/${next}`; return; }
+    if (next === sel || (panel?.dirty() && !await confirmBox('Leave without saving?', `Your changes to ${camera(sel)?.name || 'this camera'} are not saved yet.`, 'Discard changes'))) return;
+    panel?.close(); panel = null; sel = next; layout.classList.toggle('open', !!next); panelBox.hidden = !next; panelBox.classList.remove('wide');
+    history.replaceState(null, '', next ? `#/cameras/${next}` : '#/cameras');
+    if (next) panel = devicePanel(panelBox, next, { close: () => select(null), stats: () => stats[next], gone: () => { panel = null; sel = null; select0(); } });
+    paint();
+  }
+  const select0 = () => { layout.classList.remove('open'); panelBox.hidden = true; history.replaceState(null, '', '#/cameras'); paint(); };
+  const refresh = async () => { pictures++; const [, s] = await Promise.all([loadCameras(), api('GET', '/system')]); stats = s.perCamera; paint(); panel?.update(); };
+  const layout = h('div.devpage', h('div.devlist', h('div.bar', h('h1', 'Devices'), count, h('span.grow'), filters, search, isAdmin() && h('button.primary', { onclick: addDialog }, icon('plus'), 'Add camera')), body), panelBox);
+  root.append(layout); paint(); refresh().catch(() => {});
   if (q.has('add') && isAdmin()) { history.replaceState(null, '', '#/cameras'); addDialog(); }
-  const t = setInterval(() => loadCameras().catch(() => {}), 10000), off = [on('cameras', paint), on('status', paint)];
-  return () => { clearInterval(t); off.forEach((x) => x()); };
+  if (id && camera(id)) select(Number(id));
+  const t = setInterval(() => refresh().catch(() => {}), 10000), off = [on('cameras', paint), on('status', () => { paint(); panel?.update(); })];
+  const esc = (e) => { if (e.key === 'Escape' && sel && !document.querySelector('dialog')) select(null); }; document.addEventListener('keydown', esc);
+  return () => { clearInterval(t); off.forEach((x) => x()); document.removeEventListener('keydown', esc); panel?.close(); };
 }
 
 function addDialog() {
@@ -89,28 +123,51 @@ function zoneEditor(cam, zones) {
   return h('div.form', box, hint, list);
 }
 
-export function cameraSettings(root, id) {
-  const c = camera(id);
-  if (!c || !isAdmin()) { root.append(h('div.empty', h('h1', 'Camera not found'), h('a.btn', { href: '#/cameras' }, 'Back to cameras'))); return; }
-  const g = c.config, zones = structuredClone(g.zones), err = h('p.err', { hidden: true }), st = h('span');
+function devicePanel(root, id, { close, stats, gone }) {
+  const c = camera(id), g = c.config, zones = structuredClone(g.zones).map((z) => ({ ...z, kind: z.kind || 'include' })), err = h('p.err', { hidden: true }), title = h('h2.grow'), st = h('div'), facts = h('dl.facts-list');
+  const video = h('video', { muted: true, playsInline: true }), msg = h('div.msg');
+  const live = new LivePlayer(video, id, 'low', (s, m) => { msg.hidden = s === 'playing'; if (s === 'error') msg.textContent = m; });
   const name = h('input', { value: c.name }), main = h('input', { value: c.main, spellcheck: false }), sub = h('input', { value: c.sub, spellcheck: false }), onvif = h('input', { value: c.onvif, spellcheck: false, placeholder: 'http://user:password@192.168.1.50/onvif/device_service' });
   const en = check('Camera is turned on', g.enabled), au = check('Record sound', g.audio), tr = check('Convert to H.264', g.transcode);
   const mode = h('select', Object.entries(MODES).map(([k, t]) => h('option', { value: k, selected: k === g.recording }, t))), keep = h('input', { type: 'number', min: 1, max: 3650, value: g.retentionDays });
   const val = h('span.num', String(g.sensitivity)), sens = h('input', { type: 'range', min: 1, max: 100, value: g.sensitivity, oninput: () => { val.textContent = sens.value; } }), types = typeChecks(g.detections);
+  const value = () => ({ name: name.value, main: main.value, sub: sub.value, onvif: onvif.value.trim(), config: { enabled: en.i.checked, audio: au.i.checked, transcode: tr.i.checked, recording: mode.value, retentionDays: Number(keep.value), sensitivity: Number(sens.value), detections: types.get(), zones } });
+  let base = JSON.stringify(value());
+  const dirty = () => JSON.stringify(value()) !== base;
   const save = h('button.primary', { onclick: async () => {
     err.hidden = true; save.disabled = true;
-    try { await api('PUT', `/cameras/${id}`, { name: name.value, main: main.value, sub: sub.value, onvif: onvif.value.trim(), config: { enabled: en.i.checked, audio: au.i.checked, transcode: tr.i.checked, recording: mode.value, retentionDays: Number(keep.value), sensitivity: Number(sens.value), detections: types.get(), zones } }); await loadCameras(); toast('Camera saved'); } catch (e) { err.textContent = e.message; err.hidden = false; }
-    save.disabled = false;
-  } }, 'Save changes');
-  const paint = () => { const k = camera(id); if (k) st.replaceChildren(stateTag(k), k.status === 'offline' && k.error ? h('span.dim', ` ${k.error}`) : ''); }; paint();
-  root.append(h('div.bar', h('a.btn.icon', { href: '#/cameras', title: 'Back to cameras', 'aria-label': 'Back to cameras' }, icon('back')), h('h1', c.name), st, h('span.grow'), h('a.btn', { href: `#/camera/${id}` }, 'View'), save), h('div.page', err,
-    h('section.sect', h('h2', 'General'), f('Name', name), en.el),
-    h('section.sect', h('h2', 'Streams'), f('Recording stream', main), f('Preview stream', sub, c.subFailed ? 'This stream did not answer, so the recording stream is used instead.' : 'Optional low resolution stream for the live grid and detection.'), f('ONVIF address', onvif, c.ptz ? 'Connected. This camera can be moved from its live view.' : c.ptzError || 'Optional. Lets you pan, tilt and zoom cameras that have a motor.'), au.el, h('div', tr.el, h('p.hint', 'Turn this on if live video stays black in your browser. It uses much more processor time.'))),
-    h('section.sect', h('h2', 'Recording'), h('div.two', f('Record', mode), f('Keep for (days)', keep, 'Older footage is removed sooner when the disk is full.'))),
-    h('section.sect', h('h2', 'Detections'), h('div.acts', { style: 'gap:6px 22px' }, types.els), h('label.f', h('span', 'Motion sensitivity ', val), sens, h('small', 'Lower this if rain, shadows or trees cause detections.'))),
-    h('section.sect', h('h2', 'Zones'), zoneEditor(c, zones)),
-    h('section.sect', h('h2', 'Remove camera'), h('p.dim', 'Deletes this camera with all its recordings and detections.'), h('div.acts', h('button.danger', { onclick: async () => { if (await confirmBox(`Remove ${c.name}?`, 'All recordings and detections of this camera are deleted for good.', 'Remove camera')) attempt(async () => { await api('DELETE', `/cameras/${id}`); await loadCameras(); location.hash = '#/cameras'; }); } }, 'Remove camera')))));
-  return on('status', paint);
+    try { const v = value(), r = await api('PUT', `/cameras/${id}`, v); main.value = r.main; sub.value = r.sub; onvif.value = r.onvif; base = JSON.stringify(value()); await loadCameras(); toast('Changes saved'); } catch (e) { err.textContent = e.message; err.hidden = false; }
+    save.disabled = false; mark();
+  } }, 'Save changes'), undo = h('button', { onclick: () => { base = JSON.stringify(value()); live.close(); reopen(); } }, 'Undo');
+  const foot = h('div.panel-foot', { hidden: true }, save, undo), mark = () => { foot.hidden = !dirty(); };
+  const reopen = () => { root.replaceChildren(); Object.assign(self, devicePanel(root, id, { close, stats, gone })); };
+
+  const remove = h('button.danger', { onclick: async () => { if (await confirmBox(`Remove ${c.name}?`, 'All recordings and detections of this camera are deleted for good.', 'Remove camera')) attempt(async () => { await api('DELETE', `/cameras/${id}`); live.close(); await loadCameras(); gone(); }, remove); } }, 'Remove camera');
+  const again = h('button', { onclick: () => attempt(async () => { await api('POST', `/cameras/${id}/restart`); toast('Reconnecting to the camera'); }, again) }, 'Reconnect');
+  const pages = {
+    Overview: [facts, h('div.acts', h('a.btn', { href: `#/camera/${id}` }, 'Open live view'), h('a.btn', { href: `#/detections?camera=${id}` }, 'Detections'), again)],
+    General: [f('Name', name), en.el, f('Recording stream', main), f('Preview stream', sub, c.subFailed ? 'This stream did not answer, so the recording stream is used instead.' : 'Optional low resolution stream for the live grid and detection.'), f('ONVIF address', onvif, c.ptz ? 'Connected. This camera can be moved from its live view.' : c.ptzError || 'Optional. Lets you pan, tilt and zoom cameras that have a motor.'), h('div', tr.el, h('p.hint', 'Turn this on if live video stays black in your browser. It uses much more processor time.')), h('div.sect', h('p.dim', 'Removing a camera also deletes its recordings and detections.'), h('div.acts', remove))],
+    Recording: [f('Record', mode), f('Keep for (days)', keep, 'Older footage is removed sooner when the disk is full.'), au.el],
+    Detections: [h('div', types.els), h('label.f', h('span', 'Motion sensitivity ', val), sens, h('small', 'Lower this if rain, shadows or trees cause detections.'))],
+    Zones: [zoneEditor(c, zones)],
+  };
+  const tabs = h('div.tabs', { role: 'tablist' }), panes = Object.fromEntries(Object.entries(pages).map(([k, v]) => [k, h('div.form', { role: 'tabpanel', hidden: true, 'aria-label': k }, v)]));
+  const open = (k) => { for (const t of tabs.children) t.setAttribute('aria-selected', String(t.textContent === k)); for (const [n, p] of Object.entries(panes)) p.hidden = n !== k; root.classList.toggle('wide', k === 'Zones'); preview.hidden = k === 'Zones'; };
+  tabs.append(...Object.keys(pages).map((k) => h('button', { role: 'tab', type: 'button', onclick: () => open(k) }, k)));
+  const preview = h('div.stage', video, msg);
+  const content = h('div.panel-body', preview, tabs, err, ...Object.values(panes));
+  for (const n of ['input', 'change', 'click', 'pointerup']) content.addEventListener(n, () => setTimeout(mark));
+  root.replaceChildren(h('div.panel-head', title, iconBtn('close', 'Close', close)), content, foot);
+  const update = () => {
+    const k = camera(id); if (!k) return;
+    title.textContent = k.name; if (k.status !== 'online') { msg.hidden = false; msg.textContent = STATUS[k.status]; }
+    st.replaceChildren(stateTag(k)); const s = stats();
+    const row = (t, v) => v && [h('dt', t), h('dd', v)];
+    facts.replaceChildren(...[row('Status', st), k.status === 'offline' && row('Problem', k.error), k.onlineSince && row('Connected for', ago(k.onlineSince)), row('Address', address(k)), row('Video', codec(k.info)), k.info?.fps && row('Frame rate', `${k.info.fps} fps`), row('Data rate', rate(k)), row('Sound', k.info && (k.info.audio ? 'Yes' : 'No')), row('Preview stream', k.hasSub ? 'In use' : 'Not in use'), row('Pan, tilt, zoom', k.ptz ? 'Yes' : 'No'), row('Storage used', s ? fmt.bytes(s.bytes) : 'None'), s && row('Oldest footage', fmt.full(s.since))].filter(Boolean).flat());
+  };
+  update(); open('Overview');
+  const self = { dirty, update, close: () => live.close() };
+  return self;
 }
 
 export function settingsView(root) {

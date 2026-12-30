@@ -1,5 +1,10 @@
 # Changes
 
+## 1.3.0
+
+- The clip window marks on its bar when there was movement and when a person, vehicle or animal was seen. Click a label to go there.
+- Devices: an overview of all cameras with a settings panel beside it, including live picture, connection time and storage used.
+
 ## 1.2.0
 
 - Playback: look back at up to nine cameras at the same moment, on one timeline.

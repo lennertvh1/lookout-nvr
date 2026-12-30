@@ -22,16 +22,26 @@ export function openClip(ev) {
     const btn = iconBtn('pause', 'Pause', () => (video.paused ? pb.play() : pb.pause()));
     const sync = () => setIcon(btn, video.paused ? 'play' : 'pause', video.paused ? 'Play' : 'Pause');
     video.addEventListener('play', sync); video.addEventListener('pause', sync);
-    const pos = h('input.grow', { type: 'range', min: 0, max: to - from, step: 100, 'aria-label': 'Position in clip', oninput: () => pb.seek(from + Number(pos.value)) });
+    const pos = h('input', { type: 'range', min: 0, max: to - from, step: 100, 'aria-label': 'Position in clip', oninput: () => pb.seek(from + Number(pos.value)) });
     video.addEventListener('timeupdate', () => { if (pb.target !== null) return; pos.value = pb.time - from; if (pb.time > to) { pb.pause(); pb.seek(from, false); } });
-    body.append(h('div.stage', video, msg), h('div.acts', btn, pos),
+    // Marks on the bar: when there was movement (low) and when the object itself was seen (high).
+    const marks = h('div.marks'), legend = h('div.legend');
+    const paintMarks = (e) => {
+      const act = Object.keys(e.activity || {}).length ? e.activity : { [e.type]: [[e.start, e.end || Date.now()]] }, kinds = Object.keys(TYPES).filter((k) => act[k]?.length);
+      const pc = (t) => Math.min(100, Math.max(0, (t - from) / (to - from) * 100));
+      marks.replaceChildren(...[...kinds].reverse().flatMap((k) => act[k].filter(([a, b]) => b > from && a < to).map(([a, b]) => h(`i${k === 'motion' ? '.low' : ''}`, { data: { type: k }, title: `${TYPES[k]} ${fmt.time(a)} to ${fmt.time(b)}`, style: `left:${pc(a)}%;width:${pc(b) - pc(a)}%` }))));
+      legend.replaceChildren(...kinds.map((k) => { const n = act[k].length, b = h('button', { data: { type: k }, onclick: () => { const t = pb.time, next = act[k].find(([a]) => a - 1000 > t + 300) || act[k][0]; pb.seek(Math.max(from, next[0] - 1000)); } }, h('span.key'), `${TYPES[k]} ${fmt.time(act[k][0][0])}${n > 1 ? `, ${n} times` : ''}`); b.title = `Go to the ${n > 1 ? 'next ' : ''}moment`; return b; }));
+    };
+    paintMarks(ev);
+    const offEv = on('event', ({ event }) => event.id === ev.id && paintMarks(event));
+    body.append(h('div.stage', video, msg), h('div.acts.scrub', btn, h('div.clipbar.grow', marks, pos)), legend,
       h('div.stats', h('div', h('span.dim', 'When'), h('b.num', fmt.full(ev.start))), h('div', h('span.dim', 'Length'), h('b.num', ev.end ? fmt.dur(ev.end - ev.start) : 'Still going')),
         h('div', h('span.dim', 'Seen'), h('b', ev.labels.map((l) => TYPES[l]).join(', '))), ev.zones.length > 0 && h('div', h('span.dim', 'Zone'), h('b', ev.zones.join(', ')))),
       h('div.acts', h('a.btn.primary', { href: `#/camera/${ev.camera}?t=${from}`, onclick: close }, 'Open in timeline'),
         h('a.btn', { href: `/api/cameras/${ev.camera}/export?start=${from}&end=${to}`, download: '' }, icon('download'), 'Download clip'),
         isAdmin() && h('button.danger', { onclick: () => attempt(async () => { if (await confirmBox('Delete detection?', 'The detection and its picture are removed. The recording stays on the timeline.', 'Delete detection')) { await api('DELETE', `/events/${ev.id}`); removed(ev.id); close(); } }) }, 'Delete')));
     pb.seek(from);
-    return () => pb.close();
+    return () => { offEv(); pb.close(); };
   }, true);
 }
 const removed = (id) => dispatchEvent(new CustomEvent('event-removed', { detail: id }));

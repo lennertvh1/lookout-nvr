@@ -3,10 +3,10 @@ import { h, icon, toast, TYPES } from './ui.js';
 import { cameraView, detectionsView, liveView } from './views-watch.js';
 import { reviewView } from './view-review.js';
 import { alarmsView } from './view-alarms.js';
-import { cameraSettings, camerasView, settingsView } from './views-manage.js';
+import { camerasView, settingsView } from './views-manage.js';
 
 const app = document.getElementById('app');
-const ROUTES = [[/^\/live$/, liveView, 'live'], [/^\/camera\/(\d+)$/, cameraView, 'live'], [/^\/review$/, reviewView, 'review'], [/^\/alarms$/, alarmsView, 'alarms'], [/^\/detections$/, detectionsView, 'detections'], [/^\/cameras$/, camerasView, 'cameras'], [/^\/cameras\/(\d+)$/, cameraSettings, 'cameras'], [/^\/settings$/, settingsView, 'settings']];
+const ROUTES = [[/^\/live$/, liveView, 'live'], [/^\/camera\/(\d+)$/, cameraView, 'live'], [/^\/review$/, reviewView, 'review'], [/^\/alarms$/, alarmsView, 'alarms'], [/^\/detections$/, detectionsView, 'detections'], [/^\/cameras$/, camerasView, 'cameras'], [/^\/cameras\/(\d+)$/, camerasView, 'cameras'], [/^\/settings$/, settingsView, 'settings']];
 let main, rail, cleanup, version;
 
 function route() {
@@ -25,7 +25,7 @@ async function start() {
   await loadCameras();
   main = h('main');
   const link = (n, i, t) => h('a', { href: `#/${n}`, data: { n }, title: t, 'aria-label': t }, icon(i), h('span', t));
-  rail = h('nav.rail', { 'aria-label': 'Main' }, h('div.brand', h('img', { src: '/icon.svg', alt: '' }), h('span', 'Lookout')), link('live', 'live', 'Live'), link('review', 'review', 'Playback'), link('detections', 'detections', 'Detections'), state.user.role === 'admin' && link('alarms', 'alarm', 'Alarms'), link('cameras', 'camera', 'Cameras'), link('settings', 'settings', 'Settings'), h('span.grow'),
+  rail = h('nav.rail', { 'aria-label': 'Main' }, h('div.brand', h('img', { src: '/icon.svg', alt: '' }), h('span', 'Lookout')), link('live', 'live', 'Live'), link('review', 'review', 'Playback'), link('detections', 'detections', 'Detections'), state.user.role === 'admin' && link('alarms', 'alarm', 'Alarms'), link('cameras', 'camera', 'Devices'), link('settings', 'settings', 'Settings'), h('span.grow'),
     h('button.deskonly', { onclick: cycleTheme, title: 'Light or dark', 'aria-label': 'Light or dark' }, icon('theme'), h('span', 'Light or dark')),
     h('button', { title: 'Sign out', 'aria-label': 'Sign out', onclick: async () => { await api('POST', '/logout').catch(() => {}); signOut(); } }, icon('logout'), h('span', `Sign out ${state.user.username}`)));
   app.replaceChildren(h('div.shell', rail, main));

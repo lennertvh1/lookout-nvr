@@ -137,17 +137,42 @@ main { min-width: 0; min-height: 0; overflow: auto; }
 .empty { display: grid; justify-items: center; gap: 12px; padding: 72px 20px; text-align: center; } .empty p { max-width: 44ch; color: var(--dim); }
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); } .tabs button { border: 0; background: none; border-radius: 0; border-bottom: 2px solid transparent; color: var(--dim); font-weight: 600; } .tabs button[aria-selected=true] { color: var(--accent); border-color: var(--accent); }
 
+.devpage { height: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; } .devlist { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.scroll { overflow: auto; padding: 0 18px 24px; } .devlist input[type=search] { width: 210px; }
+.devices { width: 100%; border-collapse: collapse; text-align: left; } .devices th { position: sticky; top: 0; z-index: 1; background: var(--bg); color: var(--dim); font-weight: 550; font-size: 13px; padding: 8px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.devices td { padding: 9px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; } .devices tbody tr { cursor: pointer; } .devices tbody tr:hover { background: var(--hover); } .devices tr[aria-selected=true] { background: var(--accent-soft) !important; }
+.dev { display: flex; align-items: center; gap: 12px; } .dev .pic { width: 72px; flex: none; } .link { background: none !important; border: 0; padding: 0; min-height: 0; font-weight: 600; white-space: normal; text-align: left; }
+.open .devices :is(th, td):nth-child(n+5) { display: none; }
+.panel { width: 440px; border-left: 1px solid var(--line); background: var(--panel); min-height: 0; display: flex; flex-direction: column; } .panel.wide { width: 600px; }
+.devlist:has(+ .wide) .devices :is(th, td):nth-child(n+3) { display: none; }
+.panel-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 12px 18px; min-height: 60px; } .panel-head h2 { font-size: 17px; overflow-wrap: anywhere; }
+.panel-body { flex: 1; overflow: auto; padding: 0 18px 24px; } .panel-body > * + * { margin-top: 16px; } .panel-body .stage { aspect-ratio: 16/9; border-radius: var(--r); } .panel .tabs { gap: 0; } .panel .tabs button { padding: 7px 8px; font-size: 14px; } .panel .tabs { overflow-x: auto; }
+.panel-foot { display: flex; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--line); } .panel .sect { padding-top: 16px; border-top: 1px solid var(--line); }
+.facts-list { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px 20px; margin: 0; } .facts-list dt { color: var(--dim); } .facts-list dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; } .facts-list .state { justify-content: flex-end; }
+
+.clipbar { position: relative; height: 40px; }
+.marks { position: absolute; inset: 0 8px; background: linear-gradient(var(--hover), var(--hover)) 0 50% / 100% 24px no-repeat; }
+.marks i { position: absolute; top: 8px; height: 24px; min-width: 3px; border-radius: 2px; background: var(--c); } .marks i.low { top: 22px; height: 10px; }
+.clipbar input { appearance: none; -webkit-appearance: none; position: absolute; inset: 0; width: 100%; height: 40px; min-height: 0; margin: 0; background: none; cursor: pointer; }
+.clipbar input::-webkit-slider-runnable-track { height: 40px; background: none; } .clipbar input::-moz-range-track { height: 40px; background: none; }
+.clipbar input::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 40px; border: 0; border-radius: 0; background: linear-gradient(90deg, transparent 6px, var(--text) 6px 10px, transparent 10px); }
+.clipbar input::-moz-range-thumb { width: 16px; height: 40px; border: 0; border-radius: 0; background: linear-gradient(90deg, transparent 6px, var(--text) 6px 10px, transparent 10px); }
+.legend { display: flex; gap: 6px; flex-wrap: wrap; } .legend button { min-height: 30px; padding: 3px 10px; font-size: 13px; } .key { width: 10px; height: 10px; border-radius: 2px; background: var(--c); }
+
 dialog { color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px; width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); box-shadow: var(--shadow); }
 dialog.wide { width: min(940px, calc(100vw - 24px)); }
 dialog::backdrop { background: rgba(8,11,14,.6); }
 dialog > div { display: grid; gap: 16px; } .dh { display: flex; align-items: center; gap: 10px; }
 dialog .stage { aspect-ratio: 16/9; border-radius: var(--r); }
-#toasts { position: fixed; right: 16px; top: 70px; display: grid; gap: 8px; z-index: 50; }
+#toasts { position: fixed; left: 50%; transform: translateX(-50%); top: 12px; display: grid; gap: 8px; z-index: 50; }
 .toast { background: var(--text); color: var(--bg); padding: 10px 15px; border-radius: var(--r); max-width: 380px; box-shadow: var(--shadow); } .toast.bad { background: var(--bad); }
 .auth { min-height: 100dvh; display: grid; place-items: center; padding: 20px; } .auth form { width: min(360px, 100%); display: grid; gap: 16px; } .auth img { width: 48px; }
 
 @media (max-width: 1100px) { :root { --rail: 64px; } .rail span { display: none; } .brand { padding: 2px 7px 14px; } .rail a, .rail > button { justify-content: center; } }
+@media (max-width: 1250px) { .devices :is(th, td):nth-child(n+5) { display: none; } .open .devices :is(th, td):nth-child(n+3) { display: none; } }
 @media (max-width: 760px) {
+  .devpage { display: block; height: auto; } .devlist { display: block; } .devices :is(th, td):nth-child(n+3) { display: none; } .devices td { white-space: normal; } .devlist input[type=search] { width: 100%; }
+  .panel, .panel.wide { position: fixed; inset: 0; width: auto; border: 0; z-index: 10; }
   .shell { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
   .rail { order: 2; flex-direction: row; justify-content: space-around; border: 0; border-top: 1px solid var(--line); padding: 4px 6px calc(4px + env(safe-area-inset-bottom)); }
   .rail .brand, .rail .grow, .rail .deskonly { display: none; } .rail a, .rail > button { min-width: 0; flex: 1; padding: 9px 4px; min-height: 44px; }

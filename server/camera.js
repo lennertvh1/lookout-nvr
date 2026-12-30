@@ -88,6 +88,12 @@ class LiveStream {
   }
 }
 
+// Remembers when something was seen, joining moments that lie close together.
+export function addMoment(activity, label, t, join) {
+  const list = (activity[label] ||= []), last = list.at(-1);
+  if (last && t - last[1] <= join) last[1] = Math.max(last[1], t); else list.push([t, t + 200]);
+}
+
 export class Camera {
   constructor(row) {
     this.id = row.id;
@@ -107,6 +113,7 @@ export class Camera {
   }
   setStatus(status, error = '') {
     if (this.status === status && this.error === error) return;
+    this.onlineSince = status === 'online' ? Date.now() : null;
     this.status = status; this.error = error;
     bus.emit('push', { type: 'camera', id: this.id, status, error, info: this.info });
   }
@@ -288,10 +295,11 @@ export class Camera {
     if (!m.active) return;
     if (!this.event) {
       if (this.active < 3) return; // ignore single-frame flicker
-      this.event = { start: now - 600, last: now, labels: {}, zones: new Set(), score: 0, box: null, id: null, seen: {}, nextAi: 0 };
+      this.event = { start: now - 600, last: now, labels: {}, zones: new Set(), score: 0, box: null, id: null, seen: {}, activity: {}, nextAi: 0 };
     }
     const e = this.event;
     e.last = now;
+    addMoment(e.activity, 'motion', now, 1000);
     m.zones.forEach((z) => e.zones.add(z));
     if (wants.includes('motion')) this.#publish(e, 'motion', m.score, m.box, m.zones);
     if (detector.ready && now >= e.nextAi && wants.some((w) => w !== 'motion')) {
@@ -299,7 +307,10 @@ export class Camera {
       const motion = this.motion, shot = fsp.readFile(this.snapshot).catch(() => null); // the picture that belongs to this frame
       detect(frame, motion.contentW, motion.contentH).then((found) => {
         if (!found || this.event !== e) return;
-        for (const f of found) if (wants.includes(f.label) && !motion.isIgnored(f.box) && motion.movingCellsIn(m.cells, f.box) >= 2) this.#publish(e, f.label, f.score, f.box, motion.zonesAt(f.box), shot);
+        for (const f of found) if (wants.includes(f.label) && !motion.isIgnored(f.box) && motion.movingCellsIn(m.cells, f.box) >= 2) {
+          addMoment(e.activity, f.label, now, 2500);
+          this.#publish(e, f.label, f.score, f.box, motion.zonesAt(f.box), shot);
+        }
       });
     }
   }
@@ -329,15 +340,19 @@ export class Camera {
     if (lead) Promise.resolve(shot || fsp.readFile(this.snapshot).catch(() => null)).then((jpg) => { if (!jpg) throw new Error('no picture yet'); return fsp.writeFile(path.join(THUMBS, `${id}.jpg`), jpg); }).then(() => { run('UPDATE events SET thumb=1 WHERE id=?', id); }, () => {}).then(done);
     else done();
   }
-  #push(id) { const row = get('SELECT * FROM events WHERE id=?', id); if (row) bus.emit('push', { type: 'event', event: eventJson(row) }); }
+  #push(id) {
+    if (this.event?.id === id) run('UPDATE events SET activity=? WHERE id=?', JSON.stringify(this.event.activity), id);
+    const row = get('SELECT * FROM events WHERE id=?', id);
+    if (row) bus.emit('push', { type: 'event', event: eventJson(row) });
+  }
   #closeEvent(end) {
     const e = this.event;
     this.event = null;
     if (!e?.id) return;
-    run('UPDATE events SET end=?, zones=? WHERE id=?', Math.max(end, e.start + 1000), JSON.stringify([...e.zones]), e.id);
+    run('UPDATE events SET end=?, zones=?, activity=? WHERE id=?', Math.max(end, e.start + 1000), JSON.stringify([...e.zones]), JSON.stringify(e.activity), e.id);
     this.#push(e.id);
   }
 }
 
 export const eventJson = (r) => ({ id: r.id, camera: r.camera_id, start: r.start, end: r.end, type: r.type,
-  labels: JSON.parse(r.labels), zones: JSON.parse(r.zones), score: r.score, box: r.box && JSON.parse(r.box), thumb: !!r.thumb });
+  labels: JSON.parse(r.labels), zones: JSON.parse(r.zones), score: r.score, box: r.box && JSON.parse(r.box), activity: JSON.parse(r.activity), thumb: !!r.thumb });

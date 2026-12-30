@@ -75,7 +75,7 @@ function cameraInput(b, cam) {
     onvif: 'onvif' in b ? onvifUrl(b.onvif, cam?.onvif) : cam?.onvif || '',
   };
 }
-const cameraJson = (c, admin) => ({ id: c.id, name: c.name, status: c.status, error: admin ? c.error : '', info: c.info, bitrate: c.bitrate, hasSub: !!c.sub && !c.subFailed,
+const cameraJson = (c, admin) => ({ id: c.id, name: c.name, status: c.status, error: admin ? c.error : '', info: c.info, bitrate: c.bitrate, onlineSince: c.onlineSince || null, hasSub: !!c.sub && !c.subFailed,
   ptz: !!c.ptz, config: c.config, ...(admin && { onvif: maskUrl(c.onvif), ptzError: c.ptzError || '', main: maskUrl(c.main), sub: maskUrl(c.sub), subFailed: !!c.subFailed }) });
 
 // ---- routes: [method, pattern, access, handler] ----
@@ -122,6 +122,7 @@ const routes = [
   ['PUT', '/api/cameras/order', 'admin', ({ body }) => { orderCameras(Array.isArray(body.ids) ? body.ids.map(Number) : bad('Invalid order')); return {}; }],
   ['PUT', '/api/cameras/:id', 'admin', async ({ p, body }) => { const c = cam(p.id); await updateCamera(c, cameraInput(body, c)); return cameraJson(c, true); }],
   ['DELETE', '/api/cameras/:id', 'admin', async ({ p }) => { await deleteCamera(cam(p.id), removeEvents); return {}; }],
+  ['POST', '/api/cameras/:id/restart', 'admin', async ({ p }) => { await cam(p.id).restart(); return {}; }],
   ['POST', '/api/cameras/test', 'admin', async ({ body }) => { const u = streamUrl(body.url); try { return await probe(u); } catch (e) { bad(e.message); } }],
   ['GET', '/api/cameras/:id/snapshot.jpg', 'viewer', ({ p, res }) => sendFile(res, cam(p.id).snapshot, 'no-store')],
   ['GET', '/api/cameras/:id/timeline', 'viewer', ({ p, q }) => {

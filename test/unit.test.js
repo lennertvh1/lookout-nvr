@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { addMoment } from '../server/camera.js';
 import { Fmp4Splitter } from '../server/fmp4.js';
 import { FRAME, FRAME_BYTES, insidePolygon, MotionDetector } from '../server/motion.js';
 import { Onvif, parseProbeMatch, streams } from '../server/onvif.js';
@@ -57,6 +58,13 @@ test('motion: ignored areas do not count, whatever else is drawn', () => {
   assert.equal(m.process(frame([[300, 100, 48, 48, 220]])).active, false);
   assert.equal(m.process(frame([[60, 100, 48, 48, 220]])).active, true);
   assert.ok(m.isIgnored([0.7, 0.2, 0.8, 0.6])); assert.ok(!m.isIgnored([0.1, 0.2, 0.2, 0.6]));
+});
+
+test('activity: joins nearby moments and splits distant ones', () => {
+  const a = {};
+  for (const t of [1000, 1200, 1400, 5000, 5200]) addMoment(a, 'motion', t, 1000);
+  addMoment(a, 'person', 5000, 2500);
+  assert.deepEqual(a, { motion: [[1000, 1400], [5000, 5200]], person: [[5000, 5200]] });
 });
 
 test('ONVIF: reads a discovery answer', () => {

@@ -54,7 +54,7 @@ To publish a release, raise `version` in `package.json`, describe it at the top 
 
 ## Add cameras
 
-Choose **Cameras → Add camera**.
+Choose **Devices → Add camera**.
 
 - **Find on network** uses ONVIF. Turn ONVIF on in the camera first.
 - **Stream address** takes an RTSP address. Give a low resolution preview stream too if the camera has one: detection and the live grid then use far less processor time.
