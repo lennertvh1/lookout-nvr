@@ -1,10 +1,12 @@
 import { api, bus, camera, connect, disconnect, loadCameras, on, state } from './api.js';
 import { h, icon, toast, TYPES } from './ui.js';
 import { cameraView, detectionsView, liveView } from './views-watch.js';
+import { reviewView } from './view-review.js';
+import { alarmsView } from './view-alarms.js';
 import { cameraSettings, camerasView, settingsView } from './views-manage.js';
 
 const app = document.getElementById('app');
-const ROUTES = [[/^\/live$/, liveView, 'live'], [/^\/camera\/(\d+)$/, cameraView, 'live'], [/^\/detections$/, detectionsView, 'detections'], [/^\/cameras$/, camerasView, 'cameras'], [/^\/cameras\/(\d+)$/, cameraSettings, 'cameras'], [/^\/settings$/, settingsView, 'settings']];
+const ROUTES = [[/^\/live$/, liveView, 'live'], [/^\/camera\/(\d+)$/, cameraView, 'live'], [/^\/review$/, reviewView, 'review'], [/^\/alarms$/, alarmsView, 'alarms'], [/^\/detections$/, detectionsView, 'detections'], [/^\/cameras$/, camerasView, 'cameras'], [/^\/cameras\/(\d+)$/, cameraSettings, 'cameras'], [/^\/settings$/, settingsView, 'settings']];
 let main, rail, cleanup, version;
 
 function route() {
@@ -23,7 +25,7 @@ async function start() {
   await loadCameras();
   main = h('main');
   const link = (n, i, t) => h('a', { href: `#/${n}`, data: { n }, title: t, 'aria-label': t }, icon(i), h('span', t));
-  rail = h('nav.rail', { 'aria-label': 'Main' }, h('div.brand', h('img', { src: '/icon.svg', alt: '' }), h('span', 'Lookout')), link('live', 'live', 'Live'), link('detections', 'detections', 'Detections'), link('cameras', 'camera', 'Cameras'), link('settings', 'settings', 'Settings'), h('span.grow'),
+  rail = h('nav.rail', { 'aria-label': 'Main' }, h('div.brand', h('img', { src: '/icon.svg', alt: '' }), h('span', 'Lookout')), link('live', 'live', 'Live'), link('review', 'review', 'Playback'), link('detections', 'detections', 'Detections'), state.user.role === 'admin' && link('alarms', 'alarm', 'Alarms'), link('cameras', 'camera', 'Cameras'), link('settings', 'settings', 'Settings'), h('span.grow'),
     h('button.deskonly', { onclick: cycleTheme, title: 'Light or dark', 'aria-label': 'Light or dark' }, icon('theme'), h('span', 'Light or dark')),
     h('button', { title: 'Sign out', 'aria-label': 'Sign out', onclick: async () => { await api('POST', '/logout').catch(() => {}); signOut(); } }, icon('logout'), h('span', `Sign out ${state.user.username}`)));
   app.replaceChildren(h('div.shell', rail, main));
@@ -51,12 +53,12 @@ on('link', async (up) => {
   // After an update the server has new pages; an open tab has to load them.
   if (up) { const s = await api('GET', '/session').catch(() => null); if (s?.version) { if (version && s.version !== version) return location.reload(); version = s.version; } }
   if (!up && state.user) { down = true; toast('Connection to the server lost. Trying again…', true); } else if (down) { down = false; toast('Connected again'); } });
-const told = new Set();
-on('event', ({ event: e }) => {
-  if (localStorage.getItem('notify') !== '1' || !document.hidden || e.type === 'motion' || told.has(`${e.id}${e.type}`) || window.Notification?.permission !== 'granted') return;
-  told.add(`${e.id}${e.type}`);
-  const n = new Notification(`${TYPES[e.type]} at ${camera(e.camera)?.name || 'camera'}`, { tag: `ev${e.id}`, icon: `/api/events/${e.id}/thumb.jpg` });
-  n.onclick = () => { focus(); location.hash = `#/camera/${e.camera}?t=${e.start - 3000}`; n.close(); };
+on('alarm', (a) => {
+  const what = `${TYPES[a.detection]} at ${a.cameraName}`, go = () => { location.hash = `#/camera/${a.camera}?t=${a.start - 3000}`; };
+  if (!document.hidden) return toast(`${a.name}: ${what}`, false, go);
+  if (localStorage.getItem('notify') !== '1' || window.Notification?.permission !== 'granted') return;
+  const n = new Notification(a.name, { body: what, tag: `ev${a.event}`, icon: `/api/events/${a.event}/thumb.jpg` });
+  n.onclick = () => { focus(); go(); n.close(); };
 });
 
 try { const s = await api('GET', '/session'); state.user = s.user; if (s.user) await start(); else gate(s.setup); } catch (e) { app.replaceChildren(h('div.empty', h('h1', 'Lookout is not reachable'), h('p', e.message), h('button', { onclick: () => location.reload() }, 'Try again'))); }

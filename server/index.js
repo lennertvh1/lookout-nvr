@@ -15,6 +15,7 @@ import { diskUsage, removeEvents, sweep } from './storage.js';
 import { detector, initDetector } from './detect.js';
 import { backupOnUpgrade, checkUpdate, scheduleUpdates, update, VERSION } from './update.js';
 import { discover, streams } from './onvif.js';
+import { alarmJson, listAlarms, migrateAlarms, onDetection, preview, sendWebhook } from './alarms.js';
 
 const TYPES = ['person', 'vehicle', 'animal', 'motion'];
 const DEMOS = ['driveway', 'front-door', 'garden'];
@@ -37,6 +38,24 @@ function streamUrl(v, old = '', optional = false) {
   if (!/^(rtsps?|rtmp|https?):\/\/[^\s]+$/i.test(v)) bad('The stream address must start with rtsp://, rtmp:// or http://');
   return v;
 }
+function onvifUrl(v, old) { const u = streamUrl(v, old, true); if (u && !/^https?:\/\//i.test(u)) bad('The ONVIF address must start with http://'); try { return u && new URL(u).href; } catch { return bad('Enter a valid ONVIF address'); } }
+const clock = (v) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : bad('Enter times as hours and minutes'));
+function alarmInput(b) {
+  const list = (v) => (Array.isArray(v) ? v : []), types = TYPES.filter((t) => list(b.types).includes(t));
+  if (!types.length) bad('Choose at least one thing to watch for');
+  let schedule = null;
+  if (b.schedule) {
+    const days = [0, 1, 2, 3, 4, 5, 6].filter((d) => list(b.schedule.days).includes(d));
+    if (!days.length) bad('Choose at least one day');
+    let timezone = String(b.schedule.timezone || 'UTC'); try { new Intl.DateTimeFormat('en', { timeZone: timezone }); } catch { timezone = 'UTC'; }
+    schedule = { days, from: clock(b.schedule.from), to: clock(b.schedule.to), timezone };
+  }
+  const webhook = b.webhook ? (/^https?:\/\/\S+$/.test(b.webhook) && b.webhook.length < 2000 ? b.webhook : bad('The webhook address must start with http:// or https://')) : '';
+  const ids = list(b.cameras).map(Number).filter((id) => cameras.has(id));
+  if (list(b.cameras).length && !ids.length) bad('Choose a camera that still exists');
+  return { cameras: ids, types, zones: list(b.zones).filter((z) => typeof z === 'string').slice(0, 50).map((z) => z.slice(0, 40)),
+    schedule, cooldown: num(b.cooldown ?? 60, 'Pause between alarms', 0, 86400), notify: !!b.notify, webhook };
+}
 function cameraInput(b, cam) {
   const c = { ...DEFAULT_CONFIG, ...cam?.config }, i = b.config || {};
   for (const k of ['enabled', 'audio', 'transcode']) if (k in i) c[k] = !!i[k];
@@ -46,23 +65,31 @@ function cameraInput(b, cam) {
   if ('detections' in i) c.detections = TYPES.filter((t) => Array.isArray(i.detections) && i.detections.includes(t));
   if ('zones' in i) {
     if (!Array.isArray(i.zones) || i.zones.length > 16) bad('A camera can have at most 16 zones');
-    c.zones = i.zones.map((z) => ({ name: str(z.name, 'zone name', 40), points: Array.isArray(z.points) && z.points.length >= 3 && z.points.length <= 40
+    c.zones = i.zones.map((z) => ({ kind: ['include', 'exclude', 'privacy'].includes(z.kind) ? z.kind : 'include', name: str(z.name, 'zone name', 40), points: Array.isArray(z.points) && z.points.length >= 3 && z.points.length <= 40
       ? z.points.map((p) => [num(p[0], 'Zone point', 0, 1), num(p[1], 'Zone point', 0, 1)]) : bad('A zone needs 3 to 40 points') }));
   }
   return {
     name: 'name' in b || !cam ? str(b.name, 'camera name', 60) : cam.name,
     main: 'main' in b || !cam ? streamUrl(b.main, cam?.main) : cam.main,
     sub: 'sub' in b || !cam ? streamUrl(b.sub, cam?.sub, true) : cam.sub, config: c,
+    onvif: 'onvif' in b ? onvifUrl(b.onvif, cam?.onvif) : cam?.onvif || '',
   };
 }
 const cameraJson = (c, admin) => ({ id: c.id, name: c.name, status: c.status, error: admin ? c.error : '', info: c.info, bitrate: c.bitrate, hasSub: !!c.sub && !c.subFailed,
-  config: c.config, ...(admin && { main: maskUrl(c.main), sub: maskUrl(c.sub), subFailed: !!c.subFailed }) });
+  ptz: !!c.ptz, config: c.config, ...(admin && { onvif: maskUrl(c.onvif), ptzError: c.ptzError || '', main: maskUrl(c.main), sub: maskUrl(c.sub), subFailed: !!c.subFailed }) });
 
 // ---- routes: [method, pattern, access, handler] ----
 const cam = (id) => cameras.get(Number(id)) || (() => { throw new HttpError(404, 'This camera no longer exists'); })();
 const time = (q, k, d) => { const v = Number(q.get(k) ?? d); return Number.isFinite(v) ? v : bad(`Invalid ${k}`); };
 const password = (p) => (typeof p === 'string' && p.length >= 8 && p.length <= 200 ? p : bad('Use a password of at least 8 characters'));
 
+async function motor(id, fn) {
+  const o = cam(id).ptz;
+  if (!o) bad('This camera cannot be moved from here');
+  try { return await fn(o); } catch (e) { if (e.status) throw e; return bad(e.name === 'TimeoutError' || e.message === 'fetch failed' ? 'The camera did not answer' : e.message); }
+}
+
+const publicSettings = () => { const { webhookUrl, webhookTypes, ...s } = getSettings(); return s; };
 const routes = [
   ['GET', '/api/session', 'open', ({ user }) => ({ user, setup: !get('SELECT 1 x FROM users'), ...(user && { version: VERSION }) })],
   ['POST', '/api/setup', 'open', async ({ req, res, body }) => {
@@ -108,7 +135,37 @@ const routes = [
     return { ranges, events: all('SELECT * FROM events WHERE camera_id=? AND COALESCE(end,start)>=? AND start<? ORDER BY start', id, s, e).map(eventJson),
       first: get('SELECT MIN(start) m FROM segments WHERE camera_id=?', id).m };
   }],
-  ['GET', '/api/cameras/:id/play', 'viewer', ({ p, q, res }) => play(res, cam(p.id).id, time(q, 't'))],
+  ['GET', '/api/cameras/:id/ptz', 'admin', async ({ p }) => ({ presets: await motor(p.id, (o) => o.presets()) })],
+  ['POST', '/api/cameras/:id/ptz', 'admin', async ({ p, body: b }) => {
+    const v = (k) => num(b[k] ?? 0, 'Speed', -1, 1);
+    await motor(p.id, (o) => {
+      if (b.action === 'move') return o.move(v('x'), v('y'), v('zoom'));
+      if (b.action === 'stop') return o.stop();
+      if (b.action === 'goto') return o.goto(str(b.token, 'position', 100));
+      if (b.action === 'save') return o.savePreset(str(b.name, 'name for this position', 40));
+      if (b.action === 'remove') return o.removePreset(str(b.token, 'position', 100));
+      return bad('Unknown action');
+    });
+    return {};
+  }],
+
+  ['GET', '/api/alarms', 'admin', () => listAlarms()],
+  ['POST', '/api/alarms', 'admin', ({ body: b }) => { const c = alarmInput(b); return { id: Number(run('INSERT INTO alarms(name,enabled,config) VALUES(?,?,?)', str(b.name, 'name', 60), b.enabled === false ? 0 : 1, JSON.stringify(c)).lastInsertRowid) }; }],
+  ['PUT', '/api/alarms/:id', 'admin', ({ p, body: b }) => {
+    const old = get('SELECT * FROM alarms WHERE id=?', Number(p.id));
+    if (!old) throw new HttpError(404, 'This alarm no longer exists');
+    const m = { ...alarmJson(old), ...b };
+    run('UPDATE alarms SET name=?, enabled=?, config=? WHERE id=?', str(m.name, 'name', 60), m.enabled ? 1 : 0, JSON.stringify(alarmInput(m)), old.id);
+    return {};
+  }],
+  ['DELETE', '/api/alarms/:id', 'admin', ({ p }) => { run('DELETE FROM alarms WHERE id=?', Number(p.id)); return {}; }],
+  ['POST', '/api/alarms/preview', 'admin', ({ body }) => { const r = preview(alarmInput(body)); return { count: r.count, events: r.events.map(eventJson) }; }],
+  ['POST', '/api/alarms/test', 'admin', async ({ body }) => {
+    const { webhook } = alarmInput({ types: ['person'], webhook: body.webhook });
+    if (!webhook) bad('Enter a webhook address first');
+    try { await sendWebhook(webhook, { test: true, alarm: 'Test', type: 'person', camera: 'Test camera', start: new Date().toISOString() }); } catch (e) { bad(`Webhook failed: ${e.cause?.code || e.message}`); }
+    return {};
+  }],
   ['GET', '/api/cameras/:id/export', 'viewer', ({ p, q, res }) => {
     const s = time(q, 'start'), e = time(q, 'end');
     if (!(e > s && e - s <= 3 * 3600e3)) bad('A clip can be at most 3 hours long');
@@ -141,22 +198,14 @@ const routes = [
   })],
   ['GET', '/api/update', 'admin', () => update],
   ['POST', '/api/update/check', 'admin', () => checkUpdate()],
-  ['GET', '/api/settings', 'admin', () => getSettings()],
+  ['GET', '/api/settings', 'admin', () => publicSettings()],
   ['PUT', '/api/settings', 'admin', ({ body }) => {
     const s = {};
     if ('maxStorageGB' in body) s.maxStorageGB = num(body.maxStorageGB, 'Storage limit', 0, 1e6);
     if ('minFreePercent' in body) s.minFreePercent = num(body.minFreePercent, 'Free space', 1, 90);
     if ('checkUpdates' in body) s.checkUpdates = !!body.checkUpdates;
-    if ('webhookUrl' in body) s.webhookUrl = body.webhookUrl === '' || /^https?:\/\/\S+$/.test(body.webhookUrl) ? body.webhookUrl : bad('The webhook address must start with http:// or https://');
-    if ('webhookTypes' in body) s.webhookTypes = TYPES.filter((t) => Array.isArray(body.webhookTypes) && body.webhookTypes.includes(t));
     saveSettings(s); sweep();
-    return getSettings();
-  }],
-  ['POST', '/api/settings/test-webhook', 'admin', async () => {
-    const { webhookUrl } = getSettings();
-    if (!webhookUrl) bad('Save a webhook address first');
-    try { await webhook(webhookUrl, { test: true, type: 'person', camera: 'Test camera', start: new Date().toISOString() }); } catch (e) { bad(`Webhook failed: ${e.cause?.code || e.message}`); }
-    return {};
+    return publicSettings();
   }],
 
   ['GET', '/api/users', 'admin', () => all('SELECT id,username,role,created FROM users ORDER BY id')],
@@ -231,7 +280,8 @@ server.on('upgrade', (req, sock, head) => {
   const user = auth.currentUser(req);
   if (!user) return deny('401 Unauthorized');
   if (origin && origin !== (req.headers['x-forwarded-host'] || req.headers.host)) return deny('403 Forbidden');
-  const camera = url.pathname === '/ws/live' && cameras.get(Number(url.searchParams.get('camera')));
+  const playing = url.pathname === '/ws/play', at = Number(url.searchParams.get('t'));
+  const camera = (url.pathname === '/ws/live' || (playing && Number.isFinite(at))) && cameras.get(Number(url.searchParams.get('camera')));
   if (!camera && url.pathname !== '/ws/events') return deny('404 Not Found');
   wss.handleUpgrade(req, sock, head, (ws) => {
     ws.userId = user.id; ws.admin = user.role === 'admin'; ws.alive = true;
@@ -239,26 +289,18 @@ server.on('upgrade', (req, sock, head) => {
     ws.on('error', () => {});
     sockets.add(ws); ws.on('close', () => { sockets.delete(ws); listeners.delete(ws); });
     if (!camera) return listeners.add(ws);
+    if (playing) return play(ws, camera.id, at);
     camera.live[url.searchParams.get('quality') === 'low' && camera.sub && !camera.subFailed ? 'low' : 'high'].add(ws);
   });
 });
 setInterval(() => { for (const w of sockets) { if (!w.alive) { w.terminate(); continue; } w.alive = false; w.ping(); } }, 20000).unref();
 bus.on('push', (m) => { for (const w of listeners) if (m.type !== 'update' || w.admin) w.send(JSON.stringify(m.type === 'camera' && !w.admin ? { ...m, error: '' } : m)); });
 
-async function webhook(url, payload) {
-  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(8000) });
-  if (!r.ok) throw new Error(`status ${r.status}`);
-}
-bus.on('detection', (d) => {
-  const s = getSettings();
-  if (s.webhookUrl && s.webhookTypes.includes(d.type)) {
-    webhook(s.webhookUrl, { eventId: d.id, type: d.type, camera: d.cameraName, cameraId: d.camera, start: new Date(d.start).toISOString(), zones: d.zones, path: `/#/camera/${d.camera}?t=${d.start}` })
-      .catch((e) => console.error('webhook:', e.message));
-  }
-});
+bus.on('detection', onDetection);
 
 const saved = backupOnUpgrade();
 if (saved) console.log(`Database copied to ${saved}`);
+migrateAlarms();
 await initDetector();
 startAll();
 setInterval(sweep, 60000).unref();

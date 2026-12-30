@@ -50,29 +50,57 @@ async function soap(url, body, auth, offset = 0) {
   return xml;
 }
 
-// Asks an ONVIF camera for its stream addresses, largest picture first.
+const DEV = 'http://www.onvif.org/ver10/device/wsdl', MED = 'http://www.onvif.org/ver10/media/wsdl', PTZ = 'http://www.onvif.org/ver20/ptz/wsdl', SCH = 'http://www.onvif.org/ver10/schema';
+
+// One ONVIF camera. The address may carry the sign-in: http://user:password@host/onvif/device_service
+export class Onvif {
+  constructor(address, username, password) {
+    const u = new URL(address);
+    this.auth = { username: username ?? decodeURIComponent(u.username), password: password ?? decodeURIComponent(u.password) };
+    u.username = u.password = '';
+    this.url = u.href; this.offset = 0; this.ptz = null; this.profiles = [];
+  }
+  call(url, body) { return soap(url, body, this.auth, this.offset); }
+  async connect() {
+    try { // digests are rejected when clocks differ, so follow the camera's clock
+      const utc = text(await soap(this.url, `<GetSystemDateAndTime xmlns="${DEV}"/>`), 'UTCDateTime'), n = (k) => Number(text(utc, k));
+      const t = Date.UTC(n('Year'), n('Month') - 1, n('Day'), n('Hour'), n('Minute'), n('Second'));
+      if (t) this.offset = t - Date.now();
+    } catch (e) { if (e.name === 'TimeoutError' || e.message === 'fetch failed') throw new Error('No ONVIF camera answered at this address'); }
+    const caps = await this.call(this.url, `<GetCapabilities xmlns="${DEV}"><Category>All</Category></GetCapabilities>`);
+    this.media = unesc(text(text(caps, 'Media') || '', 'XAddr')) || this.url;
+    const ptz = unesc(text(text(caps, 'PTZ') || '', 'XAddr'));
+    const xml = await this.call(this.media, `<GetProfiles xmlns="${MED}"/>`);
+    this.profiles = [...xml.matchAll(/<(?:[\w-]+:)?Profiles\s[^>]*?token="([^"]+)"[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?Profiles>/g)].map(([, token, body]) => ({ token, enc: text(body, 'VideoEncoderConfiguration'), ptz: /<(?:[\w-]+:)?PTZConfiguration[\s>]/.test(body) }));
+    const p = this.profiles.find((x) => x.ptz);
+    if (ptz && p) this.ptz = { url: ptz, token: p.token };
+    return this;
+  }
+  #ptz(name, inner = '') { return this.call(this.ptz.url, `<${name} xmlns="${PTZ}"><ProfileToken>${this.ptz.token}</ProfileToken>${inner}</${name}>`); }
+  // The camera stops by itself after two seconds, so a lost connection can never leave it turning.
+  move(x, y, zoom) { return this.#ptz('ContinuousMove', `<Velocity>${x || y ? `<PanTilt x="${x}" y="${y}" xmlns="${SCH}"/>` : ''}${zoom ? `<Zoom x="${zoom}" xmlns="${SCH}"/>` : ''}</Velocity><Timeout>PT2S</Timeout>`); }
+  stop() { return this.#ptz('Stop', '<PanTilt>true</PanTilt><Zoom>true</Zoom>'); }
+  async presets() {
+    const xml = await this.#ptz('GetPresets');
+    return [...xml.matchAll(/<(?:[\w-]+:)?Preset\s[^>]*?token="([^"]+)"[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?Preset>/g)].map(([, token, b]) => ({ token: unesc(token), name: unesc(text(b, 'Name')) || `Position ${token}` }));
+  }
+  goto(token) { return this.#ptz('GotoPreset', `<PresetToken>${esc(token)}</PresetToken>`); }
+  savePreset(name) { return this.#ptz('SetPreset', `<PresetName>${esc(name)}</PresetName>`); }
+  removePreset(token) { return this.#ptz('RemovePreset', `<PresetToken>${esc(token)}</PresetToken>`); }
+}
+
+// Asks a camera for its stream addresses, largest picture first.
 export async function streams(url, username, password) {
-  const dev = 'http://www.onvif.org/ver10/device/wsdl', med = 'http://www.onvif.org/ver10/media/wsdl', sch = 'http://www.onvif.org/ver10/schema';
-  const auth = { username, password };
-  let offset = 0; // digests are rejected when clocks differ, so follow the camera's clock
-  try {
-    const utc = text(await soap(url, `<GetSystemDateAndTime xmlns="${dev}"/>`), 'UTCDateTime');
-    const n = (k) => Number(text(utc, k));
-    const t = Date.UTC(n('Year'), n('Month') - 1, n('Day'), n('Hour'), n('Minute'), n('Second'));
-    if (t) offset = t - Date.now();
-  } catch (e) { if (e.name === 'TimeoutError' || e.message === 'fetch failed') throw new Error('No ONVIF camera answered at this address'); }
-  const caps = await soap(url, `<GetCapabilities xmlns="${dev}"><Category>Media</Category></GetCapabilities>`, auth, offset);
-  const media = unesc(text(text(caps, 'Media') || '', 'XAddr')) || url;
-  const xml = await soap(media, `<GetProfiles xmlns="${med}"/>`, auth, offset);
-  const out = [];
-  for (const m of xml.matchAll(/<(?:[\w-]+:)?Profiles\s[^>]*?token="([^"]+)"[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?Profiles>/g)) {
-    const enc = text(m[2], 'VideoEncoderConfiguration');
+  const o = await new Onvif(url, username, password).connect(), out = [];
+  for (const { token, enc } of o.profiles) {
     if (!enc) continue;
-    const r = await soap(media, `<GetStreamUri xmlns="${med}"><StreamSetup><Stream xmlns="${sch}">RTP-Unicast</Stream><Transport xmlns="${sch}"><Protocol>RTSP</Protocol></Transport></StreamSetup><ProfileToken>${m[1]}</ProfileToken></GetStreamUri>`, auth, offset);
+    const r = await o.call(o.media, `<GetStreamUri xmlns="${MED}"><StreamSetup><Stream xmlns="${SCH}">RTP-Unicast</Stream><Transport xmlns="${SCH}"><Protocol>RTSP</Protocol></Transport></StreamSetup><ProfileToken>${token}</ProfileToken></GetStreamUri>`);
     const uri = new URL(unesc(text(r, 'Uri')));
     if (username) { uri.username = encodeURIComponent(username); uri.password = encodeURIComponent(password); }
     out.push({ url: uri.href, width: Number(text(enc, 'Width')) || 0, height: Number(text(enc, 'Height')) || 0, encoding: text(enc, 'Encoding') || '' });
   }
   if (!out.length) throw new Error('This camera reports no video streams');
-  return out.sort((a, b) => b.width * b.height - a.width * a.height);
+  const address = new URL(url);
+  if (username) { address.username = encodeURIComponent(username); address.password = encodeURIComponent(password); }
+  return { streams: out.sort((a, b) => b.width * b.height - a.width * a.height), onvif: address.href, ptz: !!o.ptz };
 }

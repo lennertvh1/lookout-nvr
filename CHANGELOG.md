@@ -1,5 +1,12 @@
 # Changes
 
+## 1.2.0
+
+- Playback: look back at up to nine cameras at the same moment, on one timeline.
+- Alarms: rules by type, camera, zone and time, with a try-out on past detections. An existing webhook becomes an alarm by itself.
+- Zones can now also ignore an area, or black it out for privacy in live video and new recordings.
+- Pan, tilt, zoom and saved positions for ONVIF cameras with a motor.
+
 ## 1.1.0
 
 - Lookout tells you when a new version is available, with what changed.

@@ -39,10 +39,10 @@ function addDialog() {
         const connect = h('button.primary', { onclick: () => attempt(async () => {
           res.replaceChildren(h('p.dim', 'Asking the camera for its streams…'));
           try {
-            const s = await api('POST', '/onvif/streams', { address: addr.value, username: user.value, password: pass.value });
+            const r = await api('POST', '/onvif/streams', { address: addr.value, username: user.value, password: pass.value }), s = r.streams;
             const opt = (n) => s.map((x, i) => h('option', { value: x.url, selected: i === n }, `${x.width}×${x.height} ${x.encoding}`)), name = h('input', { value: 'Camera' });
             const main = h('select', opt(0)), sub = h('select', h('option', { value: '' }, 'None'), opt(s.length > 1 ? s.length - 1 : -1));
-            const save = h('button.primary', { onclick: () => attempt(() => add({ name: name.value, main: main.value, sub: sub.value }), save) }, 'Add camera');
+            const save = h('button.primary', { onclick: () => attempt(() => add({ name: name.value, main: main.value, sub: sub.value, onvif: r.onvif }), save) }, 'Add camera');
             res.replaceChildren(f('Name', name), h('div.two', f('Recording stream', main), f('Preview stream', sub)), h('div.acts', save));
           } catch (e) { res.replaceChildren(h('p.err', e.message)); }
         }, connect) }, 'Connect');
@@ -64,7 +64,10 @@ function addDialog() {
   });
 }
 
+const KINDS = { include: 'Detect here', exclude: 'Ignore here', privacy: 'Privacy: black out' };
+const FILL = { include: 'rgba(91,157,255,.28)', exclude: 'rgba(245,168,58,.28)', privacy: 'rgba(0,0,0,.85)' }, STROKE = { include: '#5b9dff', exclude: '#f5a83a', privacy: '#fff' };
 function zoneEditor(cam, zones) {
+  for (const z of zones) z.kind ||= 'include';
   const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg'); svg.setAttribute('viewBox', '0 0 1000 1000'); svg.setAttribute('preserveAspectRatio', 'none');
   const box = h('div.zone', { style: cam.info ? `aspect-ratio:${cam.info.width}/${cam.info.height}` : '' }, cam.status === 'online' && h('img', { src: `/api/cameras/${cam.id}/snapshot.jpg?${Date.now()}`, alt: `Current picture of ${cam.name}` }), svg), list = h('div.form'), hint = h('p.hint');
   let draft = null, drag = null;
@@ -73,12 +76,12 @@ function zoneEditor(cam, zones) {
   const paint = () => {
     svg.replaceChildren(); box.classList.toggle('draw', !!draft); const r = cam.info ? cam.info.width / cam.info.height : 16 / 9;
     for (const z of [...zones, draft].filter(Boolean)) {
-      n(z === draft ? 'polyline' : 'polygon', { points: z.points.map((p) => `${p[0] * 1000},${p[1] * 1000}`).join(' '), fill: z === draft ? 'none' : 'rgba(91,157,255,.28)', stroke: '#5b9dff', 'stroke-width': 3, 'vector-effect': 'non-scaling-stroke' });
+      n(z === draft ? 'polyline' : 'polygon', { points: z.points.map((p) => `${p[0] * 1000},${p[1] * 1000}`).join(' '), fill: z === draft ? 'none' : FILL[z.kind], stroke: STROKE[z.kind], 'stroke-width': 3, 'vector-effect': 'non-scaling-stroke' });
       z.points.forEach((p) => { const e = n('ellipse', { cx: p[0] * 1000, cy: p[1] * 1000, rx: 9, ry: 9 * r, fill: '#fff', stroke: '#1d6fe0', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke', style: draft ? '' : 'cursor:move' }); if (!draft) e.addEventListener('pointerdown', (ev) => { drag = p; svg.setPointerCapture(ev.pointerId); ev.stopPropagation(); }); });
     }
-    hint.textContent = draft ? `Click in the picture to place corners (${draft.points.length} placed, at least 3).` : zones.length ? 'Only movement inside a zone counts. Drag a corner to adjust.' : 'Without zones, movement anywhere in the picture counts.';
-    list.replaceChildren(...zones.map((z, i) => h('div.acts', h('input.grow', { value: z.name, 'aria-label': 'Zone name', oninput: (e) => { z.name = e.target.value; } }), h('button.danger', { type: 'button', onclick: () => { zones.splice(i, 1); paint(); } }, 'Remove'))),
-      h('div.acts', draft ? [h('button.primary', { type: 'button', disabled: draft.points.length < 3, onclick: () => { zones.push(draft); draft = null; paint(); } }, 'Finish zone'), h('button', { type: 'button', onclick: () => { draft = null; paint(); } }, 'Cancel')] : h('button', { type: 'button', onclick: () => { draft = { name: `Zone ${zones.length + 1}`, points: [] }; paint(); } }, icon('plus'), 'Draw zone')));
+    hint.textContent = draft ? `Click in the picture to place corners (${draft.points.length} placed, at least 3).` : [zones.some((z) => z.kind === 'include') ? 'Only movement inside a “Detect here” zone counts.' : 'Movement anywhere counts, except in “Ignore here” zones.', zones.length ? 'Drag a corner to adjust.' : '', zones.some((z) => z.kind === 'privacy') ? 'Privacy zones are black in live video and in new recordings. Earlier recordings do not change. The video has to be converted for this, which uses much more processor time.' : ''].join(' ');
+    list.replaceChildren(...zones.map((z, i) => h('div.acts', h('input.grow', { value: z.name, 'aria-label': 'Zone name', oninput: (e) => { z.name = e.target.value; } }), (() => { const k = h('select', { 'aria-label': `Kind of zone for ${z.name}`, onchange: () => { z.kind = k.value; paint(); } }, Object.entries(KINDS).map(([v, t]) => h('option', { value: v }, t))); k.value = z.kind; return k; })(), h('button.danger', { type: 'button', onclick: () => { zones.splice(i, 1); paint(); } }, 'Remove'))),
+      h('div.acts', draft ? [h('button.primary', { type: 'button', disabled: draft.points.length < 3, onclick: () => { zones.push(draft); draft = null; paint(); } }, 'Finish zone'), h('button', { type: 'button', onclick: () => { draft = null; paint(); } }, 'Cancel')] : h('button', { type: 'button', onclick: () => { draft = { name: `Zone ${zones.length + 1}`, kind: 'include', points: [] }; paint(); } }, icon('plus'), 'Draw zone')));
   };
   svg.addEventListener('pointerdown', (e) => { if (draft && draft.points.length < 40) { draft.points.push(pos(e)); paint(); } });
   svg.addEventListener('pointermove', (e) => { if (drag) { [drag[0], drag[1]] = pos(e); paint(); } }); svg.addEventListener('pointerup', () => { drag = null; });
@@ -90,22 +93,22 @@ export function cameraSettings(root, id) {
   const c = camera(id);
   if (!c || !isAdmin()) { root.append(h('div.empty', h('h1', 'Camera not found'), h('a.btn', { href: '#/cameras' }, 'Back to cameras'))); return; }
   const g = c.config, zones = structuredClone(g.zones), err = h('p.err', { hidden: true }), st = h('span');
-  const name = h('input', { value: c.name }), main = h('input', { value: c.main, spellcheck: false }), sub = h('input', { value: c.sub, spellcheck: false });
+  const name = h('input', { value: c.name }), main = h('input', { value: c.main, spellcheck: false }), sub = h('input', { value: c.sub, spellcheck: false }), onvif = h('input', { value: c.onvif, spellcheck: false, placeholder: 'http://user:password@192.168.1.50/onvif/device_service' });
   const en = check('Camera is turned on', g.enabled), au = check('Record sound', g.audio), tr = check('Convert to H.264', g.transcode);
   const mode = h('select', Object.entries(MODES).map(([k, t]) => h('option', { value: k, selected: k === g.recording }, t))), keep = h('input', { type: 'number', min: 1, max: 3650, value: g.retentionDays });
   const val = h('span.num', String(g.sensitivity)), sens = h('input', { type: 'range', min: 1, max: 100, value: g.sensitivity, oninput: () => { val.textContent = sens.value; } }), types = typeChecks(g.detections);
   const save = h('button.primary', { onclick: async () => {
     err.hidden = true; save.disabled = true;
-    try { await api('PUT', `/cameras/${id}`, { name: name.value, main: main.value, sub: sub.value, config: { enabled: en.i.checked, audio: au.i.checked, transcode: tr.i.checked, recording: mode.value, retentionDays: Number(keep.value), sensitivity: Number(sens.value), detections: types.get(), zones } }); await loadCameras(); toast('Camera saved'); } catch (e) { err.textContent = e.message; err.hidden = false; }
+    try { await api('PUT', `/cameras/${id}`, { name: name.value, main: main.value, sub: sub.value, onvif: onvif.value.trim(), config: { enabled: en.i.checked, audio: au.i.checked, transcode: tr.i.checked, recording: mode.value, retentionDays: Number(keep.value), sensitivity: Number(sens.value), detections: types.get(), zones } }); await loadCameras(); toast('Camera saved'); } catch (e) { err.textContent = e.message; err.hidden = false; }
     save.disabled = false;
   } }, 'Save changes');
   const paint = () => { const k = camera(id); if (k) st.replaceChildren(stateTag(k), k.status === 'offline' && k.error ? h('span.dim', ` ${k.error}`) : ''); }; paint();
   root.append(h('div.bar', h('a.btn.icon', { href: '#/cameras', title: 'Back to cameras', 'aria-label': 'Back to cameras' }, icon('back')), h('h1', c.name), st, h('span.grow'), h('a.btn', { href: `#/camera/${id}` }, 'View'), save), h('div.page', err,
     h('section.sect', h('h2', 'General'), f('Name', name), en.el),
-    h('section.sect', h('h2', 'Streams'), f('Recording stream', main), f('Preview stream', sub, c.subFailed ? 'This stream did not answer, so the recording stream is used instead.' : 'Optional low resolution stream for the live grid and detection.'), au.el, h('div', tr.el, h('p.hint', 'Turn this on if live video stays black in your browser. It uses much more processor time.'))),
+    h('section.sect', h('h2', 'Streams'), f('Recording stream', main), f('Preview stream', sub, c.subFailed ? 'This stream did not answer, so the recording stream is used instead.' : 'Optional low resolution stream for the live grid and detection.'), f('ONVIF address', onvif, c.ptz ? 'Connected. This camera can be moved from its live view.' : c.ptzError || 'Optional. Lets you pan, tilt and zoom cameras that have a motor.'), au.el, h('div', tr.el, h('p.hint', 'Turn this on if live video stays black in your browser. It uses much more processor time.'))),
     h('section.sect', h('h2', 'Recording'), h('div.two', f('Record', mode), f('Keep for (days)', keep, 'Older footage is removed sooner when the disk is full.'))),
     h('section.sect', h('h2', 'Detections'), h('div.acts', { style: 'gap:6px 22px' }, types.els), h('label.f', h('span', 'Motion sensitivity ', val), sens, h('small', 'Lower this if rain, shadows or trees cause detections.'))),
-    h('section.sect', h('h2', 'Detection zones'), zoneEditor(c, zones)),
+    h('section.sect', h('h2', 'Zones'), zoneEditor(c, zones)),
     h('section.sect', h('h2', 'Remove camera'), h('p.dim', 'Deletes this camera with all its recordings and detections.'), h('div.acts', h('button.danger', { onclick: async () => { if (await confirmBox(`Remove ${c.name}?`, 'All recordings and detections of this camera are deleted for good.', 'Remove camera')) attempt(async () => { await api('DELETE', `/cameras/${id}`); await loadCameras(); location.hash = '#/cameras'; }); } }, 'Remove camera')))));
   return on('status', paint);
 }
@@ -123,12 +126,11 @@ export function settingsView(root) {
   attempt(paintSys); const t = setInterval(() => paintSys().catch(() => {}), 10000);
   const account = () => { const a = h('input', { type: 'password', autocomplete: 'current-password' }), n = h('input', { type: 'password', autocomplete: 'new-password' }); const b = h('button', { onclick: () => attempt(async () => { await api('POST', '/password', { current: a.value, password: n.value }); a.value = n.value = ''; toast('Password changed'); }, b) }, 'Change password');
     const note = h('button', { onclick: async () => { if (!('Notification' in window) || !isSecureContext) return toast('Browser notifications need an https:// address', true); const p = await Notification.requestPermission(); if (p === 'granted') { localStorage.setItem('notify', localStorage.getItem('notify') === '1' ? '0' : '1'); label(); } else toast('Notifications are blocked in your browser settings', true); } }), label = () => { note.textContent = localStorage.getItem('notify') === '1' ? 'Turn off notifications here' : 'Turn on notifications here'; }; label();
-    return [h('section.sect', h('h2', 'This browser'), h('p.dim', 'Shows a notification for people, vehicles and animals while Lookout is open in a tab.'), h('div.acts', note)), h('section.sect', h('h2', 'Your password'), h('div.two', f('Current password', a), f('New password', n, 'At least 8 characters')), h('div.acts', b))]; };
+    return [h('section.sect', h('h2', 'This browser'), h('p.dim', 'Shows alarms as a notification while Lookout is open in a background tab. Choose what counts under Alarms.'), h('div.acts', note)), h('section.sect', h('h2', 'Your password'), h('div.two', f('Current password', a), f('New password', n, 'At least 8 characters')), h('div.acts', b))]; };
   if (isAdmin()) attempt(async () => {
     const [s, users, up] = await Promise.all([api('GET', '/settings'), api('GET', '/users'), api('GET', '/update')]);
-    const max = h('input', { type: 'number', min: 0, value: s.maxStorageGB }), free = h('input', { type: 'number', min: 1, max: 90, value: s.minFreePercent }), hook = h('input', { value: s.webhookUrl, placeholder: 'http://homeassistant.local:8123/api/webhook/lookout', spellcheck: false }), ht = typeChecks(s.webhookTypes);
+    const max = h('input', { type: 'number', min: 0, value: s.maxStorageGB }), free = h('input', { type: 'number', min: 1, max: 90, value: s.minFreePercent });
     const b1 = h('button.primary', { onclick: () => attempt(async () => { await api('PUT', '/settings', { maxStorageGB: Number(max.value), minFreePercent: Number(free.value) }); toast('Storage limits saved'); paintSys(); }, b1) }, 'Save limits');
-    const b2 = h('button.primary', { onclick: () => attempt(async () => { await api('PUT', '/settings', { webhookUrl: hook.value.trim(), webhookTypes: ht.get() }); toast('Webhook saved'); }, b2) }, 'Save webhook'), b3 = h('button', { onclick: () => attempt(async () => { await api('POST', '/settings/test-webhook'); toast('Test message delivered'); }, b3) }, 'Send test');
     const ul = h('div.list'), paintU = (l) => ul.replaceChildren(...l.map((u) => h('div.item', h('span.grow', h('b', u.username), h('div.dim', u.role === 'admin' ? 'Administrator' : 'Viewer')), u.id !== state.user.id && h('button.danger', { onclick: async () => { if (await confirmBox(`Remove ${u.username}?`, 'This person is signed out and can no longer open Lookout.', 'Remove user')) attempt(async () => { await api('DELETE', `/users/${u.id}`); paintU(await api('GET', '/users')); }); } }, 'Remove')))); paintU(users);
     const addU = h('button', { onclick: () => dialog('Add user', (b, close) => { const n = h('input', { autocomplete: 'off' }), p = h('input', { type: 'password', autocomplete: 'new-password' }), r = h('select', h('option', { value: 'viewer' }, 'Viewer: can watch and play back'), h('option', { value: 'admin' }, 'Administrator: can change everything')); const go = h('button.primary', { onclick: () => attempt(async () => { await api('POST', '/users', { username: n.value, password: p.value, role: r.value }); paintU(await api('GET', '/users')); close(); }, go) }, 'Add user'); b.append(f('Username', n), f('Password', p, 'At least 8 characters'), f('Role', r), h('div.acts', go)); }) }, icon('plus'), 'Add user');
     const upd = h('div.form'), auto = check('Check for updates automatically', s.checkUpdates, { onchange: () => attempt(async () => { await api('PUT', '/settings', { checkUpdates: auto.i.checked }); toast(auto.i.checked ? 'Lookout checks twice a day' : 'Automatic checks are off'); }) });
@@ -142,7 +144,6 @@ export function settingsView(root) {
     const chk = h('button', { onclick: () => attempt(async () => paintUp(await api('POST', '/update/check')), chk) }, 'Check now');
     paintUp(up);
     rest.append(h('section.sect', h('h2', 'Updates'), upd, auto.el), h('section.sect', h('h2', 'Storage limits'), h('div.two', f('Most space for recordings (GB)', max, '0 means no fixed limit'), f('Always keep free (%)', free, 'The oldest footage is removed first')), h('div.acts', b1)),
-      h('section.sect', h('h2', 'Webhook'), h('p.dim', 'Sends a message to Home Assistant or another service when something is detected.'), f('Address', hook), h('div.acts', { style: 'gap:6px 22px' }, ht.els), h('div.acts', b2, b3)),
       h('section.sect', h('h2', 'Users'), ul, h('div.acts', addU)), ...account());
   }); else rest.append(...account());
   return () => clearInterval(t);

@@ -12,20 +12,22 @@ export function startAll() {
 }
 export async function stopAll() { await Promise.all([...cameras.values()].map((c) => c.destroy())); }
 
-export function addCamera({ name, main, sub, config }) {
-  const id = Number(run('INSERT INTO cameras(name,main_url,sub_url,config,ord,created) VALUES(?,?,?,?,?,?)',
-    name, main, sub, JSON.stringify(config), (get('SELECT MAX(ord) m FROM cameras').m ?? 0) + 1, Date.now()).lastInsertRowid);
+export function addCamera({ name, main, sub, onvif = '', config }) {
+  const id = Number(run('INSERT INTO cameras(name,main_url,sub_url,onvif,config,ord,created) VALUES(?,?,?,?,?,?,?)',
+    name, main, sub, onvif, JSON.stringify(config), (get('SELECT MAX(ord) m FROM cameras').m ?? 0) + 1, Date.now()).lastInsertRowid);
   const c = new Camera(get('SELECT * FROM cameras WHERE id=?', id));
   cameras.set(id, c); c.start();
   bus.emit('push', { type: 'cameras' });
   return c;
 }
-export async function updateCamera(cam, { name, main, sub, config }) {
+export async function updateCamera(cam, { name, main, sub, onvif, config }) {
+  const masks = (c) => JSON.stringify(c.zones.filter((z) => z.kind === 'privacy').map((z) => z.points)), before = masks(cam.config);
   const old = { main: cam.main, sub: cam.sub, ...cam.config };
-  run('UPDATE cameras SET name=?, main_url=?, sub_url=?, config=? WHERE id=?', name, main, sub, JSON.stringify(config), cam.id);
+  run('UPDATE cameras SET name=?, main_url=?, sub_url=?, onvif=?, config=? WHERE id=?', name, main, sub, onvif, JSON.stringify(config), cam.id);
   cam.load(get('SELECT * FROM cameras WHERE id=?', cam.id));
   const now = { main: cam.main, sub: cam.sub, ...cam.config };
-  if (['main', 'sub', 'enabled', 'recording', 'audio', 'transcode'].some((k) => old[k] !== now[k])) await cam.restart();
+  if (['main', 'sub', 'enabled', 'recording', 'audio', 'transcode'].some((k) => old[k] !== now[k]) || before !== masks(cam.config)) await cam.restart();
+  else cam.findPtz();
   bus.emit('push', { type: 'cameras' });
 }
 export async function deleteCamera(cam, removeEvents) {

@@ -74,50 +74,49 @@ export class LivePlayer {
 }
 
 export class Playback {
-  constructor(video, cameraId, { onState = () => {}, onEnd = () => {} } = {}) {
-    Object.assign(this, { video, cameraId, onState, onEnd, rate: 1, start: 0, target: null });
-    this.fin = () => this.#next();
+  // manual: the owner decides when to play (used to keep several cameras together).
+  constructor(video, cameraId, { onState = () => {}, onEnd = () => {}, manual = false } = {}) {
+    Object.assign(this, { video, cameraId, onState, onEnd, manual, rate: 1, start: 0, target: null });
+    this.fin = () => this.feed && this.seek(this.stop + 1, !this.manual);
     video.addEventListener('ended', this.fin);
   }
   get time() { return this.target ?? this.start + this.video.currentTime * 1000; }
-  async seek(t, play = true) {
-    // Footage already loaded: jump inside it.
-    const b = this.video.buffered, rel = (t - this.start) / 1000;
-    if (this.feed && this.target === null) for (let i = 0; i < b.length; i++) if (rel >= b.start(i) && rel < b.end(i) - 0.2) { this.video.currentTime = rel; if (play) this.play(); return; }
+  has(t) { const b = this.video.buffered, rel = (t - this.start) / 1000; if (!this.feed || this.target !== null) return false; for (let i = 0; i < b.length; i++) if (rel >= b.start(i) && rel < b.end(i) - 0.2) return true; return false; }
+  seek(t, play = true) {
+    if (this.has(t)) { this.video.currentTime = (t - this.start) / 1000; if (play) this.play(); return; } // already loaded: jump inside it
     this.#stop();
     this.target = t; this.wantPlay = play;
     this.onState('loading');
-    const ac = (this.ac = new AbortController());
-    try {
-      const r = await fetch(`/api/cameras/${this.cameraId}/play?t=${Math.floor(t)}`, { signal: ac.signal });
-      if (r.status === 404) return this.onEnd();
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Playback failed');
-      this.start = Number(r.headers.get('x-start')); this.stop = Number(r.headers.get('x-end'));
-      const feed = (this.feed = new Feed(this.video, r.headers.get('x-mime'), () => this.onState('error', 'This recording could not be played')));
-      const from = Math.max(0, (t - this.start) / 1000);
+    const ws = (this.ws = new WebSocket(wsUrl(`/ws/play?camera=${this.cameraId}&t=${Math.floor(t)}`)));
+    ws.binaryType = 'arraybuffer';
+    let done = false, used = 0;
+    const live = () => this.ws === ws, from = () => Math.max(0, (t - this.start) / 1000);
+    // Only ask for more while less than 40 seconds lie ready.
+    const ack = () => { if (used && ws.readyState === 1 && this.feed && (this.target !== null || this.feed.ahead() < 40)) { ws.send(String(used)); used = 0; } };
+    this.ackTimer = setInterval(ack, 300);
+    ws.onmessage = (m) => {
+      if (!live()) return;
+      if (typeof m.data !== 'string') { this.feed?.append(m.data); used += m.data.byteLength; return ack(); }
+      const d = JSON.parse(m.data);
+      if (d.type === 'none') { done = true; return this.onEnd(); }
+      if (d.type === 'error') { done = true; return this.onState('error', 'This recording could not be played'); }
+      if (d.type === 'end') { done = true; return this.feed?.end(); }
+      this.start = d.start; this.stop = d.end;
+      let feed; try { feed = this.feed = new Feed(this.video, d.mime, () => live() && this.onState('error', 'This recording could not be played')); } catch (e) { done = true; return this.onState('error', e.message); }
       let ready = false;
       feed.onAppend = () => {
         const q = this.video.buffered;
-        if (ready || !q.length || (q.end(q.length - 1) <= from + 0.1 && !feed.ended)) return;
+        if (ready || !q.length || (q.end(q.length - 1) <= from() + 0.1 && !feed.ended)) return;
         ready = true;
-        this.video.currentTime = Math.min(Math.max(from, q.start(0)), q.end(q.length - 1) - 0.05);
+        this.video.currentTime = Math.min(Math.max(from(), q.start(0)), q.end(q.length - 1) - 0.05);
         this.target = null; this.video.playbackRate = this.rate;
         this.onState('ready');
         if (this.wantPlay) this.play();
       };
-      const rd = r.body.getReader();
-      for (;;) {
-        const { done, value } = await rd.read();
-        if (done) break;
-        feed.append(value);
-        while (!ac.signal.aborted && (feed.queue.length > 40 || (ready && feed.ahead() > 40))) await new Promise((k) => setTimeout(k, 200));
-        if (ac.signal.aborted) return;
-      }
-      feed.end();
-    } catch (e) { if (e.name !== 'AbortError') this.onState('error', e.message); }
+    };
+    ws.onclose = () => { if (live() && !done) this.onState('error', 'The connection was lost. Choose a moment to try again.'); };
   }
-  #next() { if (this.feed) this.seek(this.stop + 1); }
-  #stop() { this.ac?.abort(); this.feed?.close(); this.feed = null; }
+  #stop() { clearInterval(this.ackTimer); const w = this.ws; this.ws = null; w?.close(); this.feed?.close(); this.feed = null; }
   play() { this.wantPlay = true; if (this.target === null) this.video.play().catch(() => {}); }
   pause() { this.wantPlay = false; this.video.pause(); }
   setRate(r) { this.rate = r; this.video.playbackRate = r; }

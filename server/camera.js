@@ -8,7 +8,8 @@ import { DATA, HWACCEL, RECORDINGS, ROOT, RUN, SEGMENT_SECONDS, THUMBS } from '.
 import { get, run } from './db.js';
 import { bus } from './bus.js';
 import { Fmp4Splitter } from './fmp4.js';
-import { FRAME, FRAME_BYTES, MotionDetector } from './motion.js';
+import { FRAME, FRAME_BYTES, insidePolygon, MotionDetector } from './motion.js';
+import { Onvif } from './onvif.js';
 import { detect, detector } from './detect.js';
 
 export const DEFAULT_CONFIG = {
@@ -25,6 +26,18 @@ const explain = (s) => (/401|403|authoriz/i.test(s) ? 'The camera refused the us
   : /refused/i.test(s) ? 'The camera refused the connection. Check the address and port.'
   : /timed? ?out|no route|unreachable/i.test(s) ? 'The camera does not answer. Check that it is on and connected.'
   : /resolve|name or service/i.test(s) ? 'This camera address is unknown on your network' : redact(s));
+
+// A see-through picture with black polygons, laid over the video before anything is stored or shown.
+export function privacyMask(width, height, zones) {
+  const px = Buffer.alloc(width * height * 4);
+  for (const { points } of zones) {
+    const xs = points.map((p) => p[0] * width), ys = points.map((p) => p[1] * height);
+    const x0 = Math.max(0, Math.floor(Math.min(...xs))), x1 = Math.min(width, Math.ceil(Math.max(...xs)));
+    for (let y = Math.max(0, Math.floor(Math.min(...ys))); y < Math.min(height, Math.ceil(Math.max(...ys))); y++)
+      for (let x = x0; x < x1; x++) if (insidePolygon((x + 0.5) / width, (y + 0.5) / height, points)) px[(y * width + x) * 4 + 3] = 255;
+  }
+  return Buffer.concat([Buffer.from(`P7\nWIDTH ${width}\nHEIGHT ${height}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n`), px]);
+}
 
 export function inputArgs(url) {
   if (url.startsWith('demo:')) return ['-re', '-stream_loop', '-1', '-i', path.join(ROOT, 'demo', `${url.slice(5)}.mp4`)];
@@ -88,7 +101,7 @@ export class Camera {
     this.watchdog = setInterval(() => this.#watch(), 5000);
   }
   load(row) {
-    this.name = row.name; this.main = row.main_url; this.sub = row.sub_url; this.ord = row.ord;
+    this.name = row.name; this.main = row.main_url; this.sub = row.sub_url; this.onvif = row.onvif; this.ord = row.ord;
     this.config = { ...DEFAULT_CONFIG, ...JSON.parse(row.config) };
     this.motion?.setOptions(this.config);
   }
@@ -103,6 +116,7 @@ export class Camera {
     const gen = (this.gen = (this.gen || 0) + 1);
     if (!this.config.enabled) return this.setStatus('disabled');
     this.setStatus('connecting', this.error);
+    this.findPtz();
     try {
       const info = await probe(this.main);
       const subInfo = this.sub ? await probe(this.sub).catch(() => null) : null;
@@ -131,6 +145,20 @@ export class Camera {
   async restart() { await this.stop(); this.failures = 0; this.error = ''; await this.start(); }
   destroy() { clearInterval(this.watchdog); return this.stop(); }
 
+  // Optional: a camera without ONVIF or without a motor simply has no controls.
+  async findPtz() {
+    if (this.ptzFor === this.onvif && this.ptz) return;
+    this.ptz = null; this.ptzFor = this.onvif; this.ptzError = '';
+    if (!this.onvif) return;
+    const url = this.onvif;
+    try {
+      const o = new Onvif(url); await o.connect();
+      if (this.onvif !== url) return;
+      if (o.ptz) this.ptz = o; else this.ptzError = 'This camera has no pan, tilt or zoom';
+    } catch (e) { if (this.onvif === url) this.ptzError = e.message; }
+    bus.emit('push', { type: 'cameras' });
+  }
+
   #kill() { for (const p of this.procs) { p.kill('SIGTERM'); setTimeout(() => p.exitCode === null && !p.signalCode && p.kill('SIGKILL'), 3000).unref(); } }
   #retry(msg) {
     clearTimeout(this.timer);
@@ -148,24 +176,41 @@ export class Camera {
   #spawn(url, info, quality, record, analyse, gen) {
     const { config } = this;
     const native = ['h264', 'hevc'].includes(info.codec);
-    const copy = native && !config.transcode;
+    const secret = config.zones.filter((z) => z.kind === 'privacy');
+    const copy = native && !config.transcode && !secret.length;
     const tag = copy && info.codec === 'hevc' ? ['-tag:v', 'hvc1'] : [];
     const video = copy ? ['-c:v', 'copy'] : ['-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-crf', '23',
       '-g', String((info.fps || 15) * 2), '-sc_threshold', '0'];
-    const maps = config.audio && info.audio ? ['-map', '0:v:0', '-map', '0:a:0', '-c:a', 'aac', '-b:a', '64k', '-ar', '48000', '-ac', '1'] : ['-map', '0:v:0'];
+    const recording = record && config.recording !== 'never';
+    // With privacy zones every output takes its video from the masked picture, never from the camera directly.
+    let graph = '', pads = 0;
+    const source = (filter) => {
+      if (!secret.length) return filter ? ['-map', '0:v:0', '-vf', filter] : ['-map', '0:v:0'];
+      const n = pads++;
+      if (filter) graph += `;[v${n}]${filter}[f${n}]`;
+      return ['-map', filter ? `[f${n}]` : `[v${n}]`];
+    };
+    const maps = () => (config.audio && info.audio ? [...source(), '-map', '0:a:0', '-c:a', 'aac', '-b:a', '64k', '-ar', '48000', '-ac', '1'] : source());
     const args = ['-hide_banner', '-loglevel', 'error', '-nostdin'];
     if (HWACCEL && analyse) args.push('-hwaccel', HWACCEL);
     args.push(...inputArgs(url));
-    args.push(...maps, ...video, ...tag, '-f', 'mp4', '-movflags', 'empty_moov+default_base_moof+delay_moov+frag_keyframe', '-frag_duration', '200000', 'pipe:1');
-    if (record && config.recording !== 'never') {
-      args.push(...maps, ...video, '-f', 'segment', '-segment_time', String(SEGMENT_SECONDS), '-segment_format', 'mpegts', '-reset_timestamps', '1',
+    const out = [];
+    out.push(...maps(), ...video, ...tag, '-f', 'mp4', '-movflags', 'empty_moov+default_base_moof+delay_moov+frag_keyframe', '-frag_duration', '200000', 'pipe:1');
+    if (recording) {
+      out.push(...maps(), ...video, '-f', 'segment', '-segment_time', String(SEGMENT_SECONDS), '-segment_format', 'mpegts', '-reset_timestamps', '1',
         '-segment_list', 'pipe:3', '-segment_list_type', 'csv', '-segment_list_size', '0', '-y', path.join(this.dir, `rec-${gen}-%08d.ts`));
     }
     if (analyse) {
-      args.push('-map', '0:v:0', '-an', '-vf', `fps=${FPS},scale=${FRAME}:${FRAME}:force_original_aspect_ratio=decrease,pad=${FRAME}:${FRAME}:0:0:color=0x727272`,
+      out.push(...source(`fps=${FPS},scale=${FRAME}:${FRAME}:force_original_aspect_ratio=decrease,pad=${FRAME}:${FRAME}:0:0:color=0x727272`), '-an',
         '-pix_fmt', 'bgr24', '-f', 'rawvideo', 'pipe:4');
-      args.push('-map', '0:v:0', '-an', '-vf', `fps=${FPS},scale='min(1280,iw)':-2`, '-q:v', '4', '-f', 'image2', '-update', '1', '-atomic_writing', '1', '-y', this.snapshot);
+      out.push(...source(`fps=${FPS},scale='min(1280,iw)':-2`), '-an', '-q:v', '4', '-f', 'image2', '-update', '1', '-atomic_writing', '1', '-y', this.snapshot);
     }
+    if (secret.length) {
+      const file = path.join(this.dir, `mask-${quality}.pam`);
+      fs.writeFileSync(file, privacyMask(info.width, info.height, secret));
+      args.push('-i', file, '-filter_complex', `[0:v:0][1:v]overlay=eof_action=repeat:format=auto,format=yuv420p,split=${pads}${Array.from({ length: pads }, (_, i) => `[v${i}]`).join('')}${graph}`);
+    }
+    args.push(...out);
     const p = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] });
     this.procs.add(p);
     const live = this.live[quality];
@@ -243,28 +288,31 @@ export class Camera {
     if (!m.active) return;
     if (!this.event) {
       if (this.active < 3) return; // ignore single-frame flicker
-      this.event = { start: now - 600, last: now, labels: {}, zones: new Set(), score: 0, box: null, id: null, notified: new Set(), nextAi: 0 };
+      this.event = { start: now - 600, last: now, labels: {}, zones: new Set(), score: 0, box: null, id: null, seen: {}, nextAi: 0 };
     }
     const e = this.event;
     e.last = now;
     m.zones.forEach((z) => e.zones.add(z));
-    if (wants.includes('motion')) this.#publish(e, 'motion', m.score, m.box);
+    if (wants.includes('motion')) this.#publish(e, 'motion', m.score, m.box, m.zones);
     if (detector.ready && now >= e.nextAi && wants.some((w) => w !== 'motion')) {
       e.nextAi = now + 400;
       const motion = this.motion, shot = fsp.readFile(this.snapshot).catch(() => null); // the picture that belongs to this frame
       detect(frame, motion.contentW, motion.contentH).then((found) => {
         if (!found || this.event !== e) return;
-        for (const f of found) if (wants.includes(f.label) && motion.movingCellsIn(m.cells, f.box) >= 2) this.#publish(e, f.label, f.score, f.box, shot);
+        for (const f of found) if (wants.includes(f.label) && !motion.isIgnored(f.box) && motion.movingCellsIn(m.cells, f.box) >= 2) this.#publish(e, f.label, f.score, f.box, motion.zonesAt(f.box), shot);
       });
     }
   }
-  #publish(e, label, score, box, shot = fsp.readFile(this.snapshot).catch(() => null)) {
+  #publish(e, label, score, box, zonesNow, shot) {
     const type = PRIORITY.find((p) => p === label || p in e.labels);
     // The best picture is a confident, large subject that is fully in view.
     const [x0, y0, x1, y1] = box, cut = x0 < 0.01 || y0 < 0.01 || x1 > 0.99 || y1 > 0.99;
     const quality = score * Math.sqrt((x1 - x0) * (y1 - y0)) * (cut ? 0.4 : 1);
     const isNew = !(label in e.labels);
-    if (!isNew && quality < e.labels[label] * 1.15) return;
+    const seen = (e.seen[label] ||= new Set()), entered = zonesNow.some((z) => !seen.has(z));
+    zonesNow.forEach((z) => { seen.add(z); e.zones.add(z); });
+    const tell = () => bus.emit('detection', { id: e.id, camera: this.id, cameraName: this.name, type: label, start: e.start, zones: [...seen] });
+    if (!isNew && quality < e.labels[label] * 1.15) { if (entered && e.id) tell(); return; }
     e.labels[label] = quality;
     const lead = label === type; // the picture shows the most important thing seen
     if (lead) { e.box = box; e.score = score; }
@@ -276,9 +324,9 @@ export class Camera {
     const id = e.id;
     const done = () => {
       this.#push(id);
-      if (isNew) bus.emit('detection', { id, camera: this.id, cameraName: this.name, type: label, start: e.start, zones: [...e.zones] });
+      if (isNew || entered) tell();
     };
-    if (lead) Promise.resolve(shot).then((jpg) => { if (!jpg) throw new Error('no picture yet'); return fsp.writeFile(path.join(THUMBS, `${id}.jpg`), jpg); }).then(() => { run('UPDATE events SET thumb=1 WHERE id=?', id); }, () => {}).then(done);
+    if (lead) Promise.resolve(shot || fsp.readFile(this.snapshot).catch(() => null)).then((jpg) => { if (!jpg) throw new Error('no picture yet'); return fsp.writeFile(path.join(THUMBS, `${id}.jpg`), jpg); }).then(() => { run('UPDATE events SET thumb=1 WHERE id=?', id); }, () => {}).then(done);
     else done();
   }
   #push(id) { const row = get('SELECT * FROM events WHERE id=?', id); if (row) bus.emit('push', { type: 'event', event: eventJson(row) }); }

@@ -99,6 +99,14 @@ main { min-width: 0; min-height: 0; overflow: auto; }
 .tl canvas:focus-visible { outline-offset: -2px; }
 .peek { position: absolute; bottom: 88px; width: 190px; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 6px; box-shadow: var(--shadow); pointer-events: none; z-index: 3; font-size: 13px; }
 
+.ptz { position: absolute; right: 12px; bottom: 12px; background: rgba(10,13,16,.72); color: #fff; border-radius: 10px; padding: 6px; display: grid; grid-template: "a u b" "l . r" "i d o" "p p p" / 40px 40px 40px; touch-action: none; user-select: none; }
+.ptz .icon { width: 40px; height: 40px; } .ptz .icon:hover { background: rgba(255,255,255,.16); } .ptz .icon:active { background: rgba(255,255,255,.3); }
+.ptz :nth-child(1) { grid-area: u; } .ptz :nth-child(2) { grid-area: l; } .ptz :nth-child(3) { grid-area: r; } .ptz :nth-child(4) { grid-area: d; } .ptz > :nth-child(5) { grid-area: o; } .ptz > :nth-child(6) { grid-area: i; }
+.ptz select { grid-area: p; width: 100%; margin-top: 4px; background: #1c2024; color: #fff; border-color: #444b52; }
+.review { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; } .review .wall { align-content: start; }
+.toast { border: 0; text-align: left; justify-content: flex-start; white-space: normal; } button.toast:hover { background: var(--text); text-decoration: underline; }
+.days { display: flex; gap: 4px; flex-wrap: wrap; } .days button { min-width: 46px; padding: 6px 8px; } .days button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+
 /* detections */
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip { border-radius: 99px; } .chip[aria-pressed=true] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
@@ -134,7 +142,7 @@ dialog.wide { width: min(940px, calc(100vw - 24px)); }
 dialog::backdrop { background: rgba(8,11,14,.6); }
 dialog > div { display: grid; gap: 16px; } .dh { display: flex; align-items: center; gap: 10px; }
 dialog .stage { aspect-ratio: 16/9; border-radius: var(--r); }
-#toasts { position: fixed; right: 16px; bottom: 16px; display: grid; gap: 8px; z-index: 50; }
+#toasts { position: fixed; right: 16px; top: 70px; display: grid; gap: 8px; z-index: 50; }
 .toast { background: var(--text); color: var(--bg); padding: 10px 15px; border-radius: var(--r); max-width: 380px; box-shadow: var(--shadow); } .toast.bad { background: var(--bad); }
 .auth { min-height: 100dvh; display: grid; place-items: center; padding: 20px; } .auth form { width: min(360px, 100%); display: grid; gap: 16px; } .auth img { width: 48px; }
 
@@ -142,10 +150,10 @@ dialog .stage { aspect-ratio: 16/9; border-radius: var(--r); }
 @media (max-width: 760px) {
   .shell { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
   .rail { order: 2; flex-direction: row; justify-content: space-around; border: 0; border-top: 1px solid var(--line); padding: 4px 6px calc(4px + env(safe-area-inset-bottom)); }
-  .rail .brand, .rail .grow, .rail .deskonly { display: none; } .rail a, .rail > button { min-width: 48px; min-height: 44px; }
+  .rail .brand, .rail .grow, .rail .deskonly { display: none; } .rail a, .rail > button { min-width: 0; flex: 1; padding: 9px 4px; min-height: 44px; }
   .bar { padding: 10px 12px; } .page { padding: 0 12px 32px; }
   .live { display: block; } .wall { grid-template-columns: 1fr; padding: 0 12px 12px; } .side { width: auto; border-left: 0; }
-  .cam { display: flex; flex-direction: column; height: auto; } .cam .stage { aspect-ratio: 16/9; flex: none; } .cam .side { order: 5; overflow: visible; } .cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+  .review { height: auto; display: block; } .cam { display: flex; flex-direction: column; height: auto; } .cam .stage { aspect-ratio: 16/9; flex: none; } .cam .side { order: 5; overflow: visible; } .cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   .controls { padding: 6px; } .controls button { min-height: 44px; } .controls .icon { width: 40px; } .two { grid-template-columns: 1fr; } .item .facts { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

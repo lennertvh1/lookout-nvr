@@ -1,0 +1,76 @@
+// Playback of several cameras at the same moment.
+import { on, state } from './api.js';
+import { Playback } from './player.js';
+import { Timeline } from './timeline.js';
+import { fmt, h, iconBtn, setIcon, toast } from './ui.js';
+import { emptyState } from './views-watch.js';
+
+const EDGE = 12000; // the newest seconds are still being written
+const MAX = 9;
+
+export function reviewView(root, _, q) {
+  if (!state.cameras.length) { root.append(emptyState()); return; }
+  const saved = JSON.parse(localStorage.getItem('review') || 'null');
+  let ids = state.cameras.map((c) => c.id).filter((id) => !saved || saved.includes(id)).slice(0, MAX);
+  if (!ids.length) ids = state.cameras.slice(0, MAX).map((c) => c.id);
+  const wall = h('div.wall'), tlBox = h('div'), stamp = h('b.num');
+  let tiles = [], tl, playing = true, clock = Number(q.get('t')) || Date.now() - 60000, last = performance.now(), hold = 0;
+
+  const chips = h('div.chips', state.cameras.map((c) => {
+    const b = h('button.chip', { 'aria-pressed': String(ids.includes(c.id)), onclick: () => {
+      const has = ids.includes(c.id);
+      if (has && ids.length === 1) return toast('Keep at least one camera');
+      if (!has && ids.length >= MAX) return toast(`At most ${MAX} cameras at the same time`);
+      ids = state.cameras.map((x) => x.id).filter((id) => (id === c.id ? !has : ids.includes(id)));
+      localStorage.setItem('review', JSON.stringify(ids)); b.setAttribute('aria-pressed', String(!has)); build();
+    } }, c.name);
+    return b;
+  }));
+  const seek = (t) => {
+    clock = Math.min(Date.now() - EDGE, t); hold = performance.now() + 5000; // wait for all pictures, but not forever
+    for (const x of tiles) { x.none = 0; x.loading = true; x.p.pause(); x.p.seek(clock, false); if (x.p.target === null) x.loading = false; }
+    tl.setTime(clock);
+  };
+  function build() {
+    tiles.forEach((x) => x.p.close()); tl?.destroy();
+    tl = new Timeline(ids, { onSeek: seek }); tlBox.replaceChildren(tl.el);
+    wall.style.setProperty('--cols', Math.ceil(Math.sqrt(ids.length)));
+    tiles = ids.map((id) => {
+      const c = state.cameras.find((x) => x.id === id), video = h('video', { muted: true, playsInline: true }), msg = h('div.msg');
+      const x = { loading: true, none: 0, msg, video };
+      x.p = new Playback(video, id, { manual: true, onEnd: () => { x.loading = false; x.none = clock; }, onState: (s, m) => { x.loading = s === 'loading'; x.err = s === 'error' ? m : ''; } });
+      x.el = h('a.tile', { href: `#/camera/${id}`, 'aria-label': `Open ${c.name} at this moment`, onclick: (e) => { e.preventDefault(); location.hash = `#/camera/${id}?t=${Math.round(clock)}`; } }, video, msg, h('span.tag', c.name));
+      return x;
+    });
+    wall.replaceChildren(...tiles.map((x) => x.el)); seek(clock);
+  }
+  const speed = h('select', { 'aria-label': 'Playback speed' }, ['0.5', '1', '2', '4'].map((s) => h('option', { value: s }, `${s}×`))); speed.value = '1';
+  const playB = iconBtn('pause', 'Pause', () => { playing = !playing; setIcon(playB, playing ? 'pause' : 'play', playing ? 'Pause' : 'Play'); });
+  const jump = (d) => { const e = tl.nextEvent(clock, d); if (e) seek(e.start - 2000); else toast(d > 0 ? 'No later detections' : 'No earlier detections on this day'); };
+  const date = h('input', { type: 'date', 'aria-label': 'Go to date', onchange: () => { if (!date.value) return; const [y, m, d] = date.value.split('-').map(Number), n = new Date(clock); seek(new Date(y, m - 1, d, n.getHours(), n.getMinutes()).getTime()); } });
+  root.append(h('div.review', h('div.bar', h('h1', 'Playback'), h('span.grow'), chips, date), wall,
+    h('div.controls', iconBtn('prev', 'Previous detection', () => jump(-1)), iconBtn('back10', 'Back 10 seconds', () => seek(clock - 1e4)), playB, iconBtn('fwd10', 'Forward 10 seconds', () => seek(clock + 1e4)), iconBtn('next', 'Next detection', () => jump(1)), speed, h('span.gap'), stamp), tlBox));
+  build();
+
+  // One clock leads. Each camera waits, catches up or jumps so that it shows the clock's moment.
+  const step = () => {
+    const now = performance.now(), rate = Number(speed.value), waiting = now < hold && tiles.some((x) => x.loading);
+    if (playing && !waiting && !tl.dragging) clock = Math.min(Date.now() - EDGE, clock + (now - last) * rate);
+    last = now;
+    for (const x of tiles) {
+      const drift = clock - x.p.time, gap = !x.loading && !x.none && drift < -1500;
+      if (x.none && clock - x.none > 15000) { x.none = 0; x.p.seek(clock, false); }
+      const show = !x.loading && !x.none && !gap && !x.err;
+      x.msg.hidden = show; x.msg.textContent = x.err || (x.loading ? 'Loading…' : 'No recording at this moment');
+      if (!show) { if (gap) x.p.video.pause(); continue; }
+      if (drift > 2500 && playing) { x.p.seek(clock, false); continue; }
+      x.video.playbackRate = Math.max(0.25, rate * (1 + Math.max(-0.25, Math.min(0.25, drift / 2000))));
+      if (playing && !waiting) { if (x.video.paused && !x.video.ended) x.video.play().catch(() => {}); } else if (!x.video.paused) x.video.pause();
+    }
+    tl.setTime(clock); stamp.textContent = fmt.full(clock);
+    if (document.activeElement !== date) date.value = fmt.input(clock).slice(0, 10);
+  };
+  const timer = setInterval(step, 200);
+  const off = [on('segment', (s) => ids.includes(s.camera) && tl.addSegment(s.start, s.end, s.camera)), on('event', ({ event }) => ids.includes(event.camera) && tl.addEvent(event))];
+  return () => { clearInterval(timer); off.forEach((f) => f()); tiles.forEach((x) => x.p.close()); tl.destroy(); };
+}

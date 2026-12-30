@@ -11,10 +11,13 @@ const GAP = 1500;
 const list = (segs) => 'ffconcat version 1.0\n' + segs.map((s) => `file 'file:${path.join(RECORDINGS, s.path).replaceAll("'", "'\\''")}'\nduration ${(s.end - s.start) / 1000}\n`).join('');
 const tag = (codec) => (codec === 'hevc' ? ['-tag:v', 'hvc1'] : []);
 
-// Streams footage from the segment that holds `t` (or the first one after it) until the next gap.
-export function play(res, cameraId, t) {
+// Sends footage from the segment that holds `t` (or the first one after it) until the next gap.
+// The viewer reports how many bytes it has used, and ffmpeg waits while too much is on its way.
+const WINDOW = 6e6;
+export function play(ws, cameraId, t) {
+  const say = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
   const first = get('SELECT * FROM segments WHERE camera_id=? AND end>? ORDER BY start LIMIT 1', cameraId, t);
-  if (!first) { res.writeHead(404, { 'content-type': 'application/json' }); return res.end('{"error":"No recording after this time"}'); }
+  if (!first) { say({ type: 'none' }); return ws.close(); }
   const segs = [];
   for (const s of all('SELECT * FROM segments WHERE camera_id=? AND start>=? ORDER BY start LIMIT 180', cameraId, first.start)) {
     const prev = segs.at(-1);
@@ -25,18 +28,14 @@ export function play(res, cameraId, t) {
     '-c', 'copy', '-bsf:a', 'aac_adtstoasc', ...tag(first.codec), '-f', 'mp4', '-movflags', 'empty_moov+default_base_moof+delay_moov+frag_keyframe', 'pipe:1'], { stdio: ['pipe', 'pipe', 'ignore'] });
   p.stdin.on('error', () => {});
   p.stdin.end(list(segs));
-  const send = (b) => { if (!res.write(b)) { p.stdout.pause(); res.once('drain', () => p.stdout.resume()); } };
-  const split = new Fmp4Splitter({
-    onInit: (b, info) => {
-      res.writeHead(200, { 'content-type': 'video/mp4', 'cache-control': 'no-store', 'x-mime': info.mime, 'x-start': first.start, 'x-end': segs.at(-1).end });
-      send(b);
-    },
-    onFragment: send,
-  });
+  let waiting = 0, started = false;
+  const send = (b) => { if (ws.readyState !== 1) return; ws.send(b); waiting += b.length; if (waiting > WINDOW) p.stdout.pause(); };
+  ws.on('message', (m) => { const n = Number(m); if (n > 0) { waiting = Math.max(0, waiting - n); if (waiting < WINDOW) p.stdout.resume(); } });
+  const split = new Fmp4Splitter({ onInit: (b, info) => { started = true; say({ type: 'init', mime: info.mime, start: first.start, end: segs.at(-1).end }); send(b); }, onFragment: send });
   p.stdout.on('data', (d) => { try { split.push(d); } catch { p.kill('SIGKILL'); } });
-  p.on('error', () => res.destroy());
-  p.on('close', () => { if (!res.headersSent) { res.writeHead(500, { 'content-type': 'application/json' }); res.end('{"error":"This recording could not be read"}'); } else res.end(); });
-  res.on('close', () => p.kill('SIGKILL'));
+  p.on('error', () => ws.close());
+  p.on('close', () => { say({ type: started ? 'end' : 'error' }); ws.close(); });
+  ws.on('close', () => p.kill('SIGKILL'));
 }
 
 export async function exportClip(res, cam, start, end) {

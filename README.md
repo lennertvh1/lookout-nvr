@@ -7,12 +7,14 @@ A self-hosted camera recorder for your own network, in the style of UniFi Protec
 - **Live**: a grid of all cameras with about one second of delay. Drag tiles to reorder them.
 - **Timeline**: continuous recording. Drag to scrub, scroll to zoom, click a detection to jump to it. Speeds from 0.25× to 8×.
 - **Detections**: people, vehicles, animals and plain motion, each with a picture. Recognition runs locally on the processor.
-- **Zones**: draw the areas where movement counts.
+- **Playback**: up to nine cameras at the same moment.
+- **Zones**: draw areas where movement counts, areas to ignore, and privacy areas that are blacked out before anything is stored.
+- **Alarms**: rules by type, camera, zone and time, with a browser notification or webhook.
+- **Pan, tilt and zoom** with saved positions, for ONVIF cameras with a motor.
 - **Recording rules** per camera: always, detections only or never, with a number of days to keep.
 - **Storage**: the oldest footage is removed when the disk reaches your limit.
 - **Clips**: export any period up to 3 hours as MP4.
 - **Users**: administrators and viewers.
-- **Notifications**: in the browser, or by webhook to Home Assistant and others.
 
 ## Start with Docker
 
@@ -62,12 +64,14 @@ UniFi cameras that are managed by Protect have no ONVIF. Turn on RTSPS in the ca
 
 If H.265 video does not play in your browser, turn on **Convert to H.264** for that camera, or set the camera itself to H.264.
 
+Privacy zones make Lookout convert the video of that camera, which takes much more processor time. A camera's own privacy mask, if it has one, does the same without that cost.
+
 ## Home Assistant
 
-Make an automation with a webhook trigger, and enter `http://<home-assistant>:8123/api/webhook/<id>` under **Settings → Webhook**. The message looks like this:
+Make an automation with a webhook trigger, and enter `http://<home-assistant>:8123/api/webhook/<id>` in an alarm under **Alarms**. The message looks like this:
 
 ```json
-{ "eventId": 12, "type": "person", "camera": "Driveway", "cameraId": 1, "start": "2026-01-01T12:00:00.000Z", "zones": ["Gate"], "path": "/#/camera/1?t=1767268800000" }
+{ "alarm": "Person at the gate", "eventId": 12, "type": "person", "camera": "Driveway", "cameraId": 1, "start": "2026-01-01T12:00:00.000Z", "zones": ["Gate"], "path": "/#/camera/1?t=1767268800000" }
 ```
 
 ## Access from outside

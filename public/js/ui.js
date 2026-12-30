@@ -29,13 +29,14 @@ const P = {
   sound: '<path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM15.500 9a4 4 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/>', mute: '<path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM16 9.500l5 5M21 9.500l-5 5"/>',
   photo: '<path d="M4 7.500h3.500L9 5h6l1.500 2.500H20a1 1 0 0 1 1 1V18a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8.500a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.500"/>',
   download: '<path d="M12 4v11M7.500 11l4.500 4.500 4.500-4.500M4 20h16"/>', full: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>', close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  up: '<path d="M5 14.500l7-7 7 7"/>', down: '<path d="M5 9.500l7 7 7-7"/>', left: '<path d="M14.500 5l-7 7 7 7"/>', right: '<path d="M9.500 5l7 7-7 7"/>', minus: '<path d="M5 12h14"/>', alarm: '<path d="M6 17v-6a6 6 0 0 1 12 0v6l1.500 2h-15zM10 21.500h4"/>', review: '<circle cx="12" cy="12" r="8.500"/><path d="M12 7v5l3.500 2"/>',
   back: '<path d="M14.500 5l-7 7 7 7"/>', plus: '<path d="M12 5v14M5 12h14"/>', logout: '<path d="M10 4H5v16h5M9 12h11M16 8l4 4-4 4"/>', theme: '<circle cx="12" cy="12" r="8.500"/><path d="M12 3.500a8.500 8.500 0 0 1 0 17z" fill="currentColor"/>', list: '<path d="M14 4h6v16h-6zM4 4h7v16H4z"/>',
 };
 export function icon(name) { const t = document.createElement('template'); t.innerHTML = `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${P[name]}</svg>`; return t.content.firstChild; }
 export const iconBtn = (name, label, onclick, props) => h('button.icon', { type: 'button', title: label, 'aria-label': label, onclick, ...props }, icon(name));
 export const setIcon = (b, name, label) => { b.replaceChildren(icon(name)); b.title = label; b.setAttribute('aria-label', label); };
 
-export function toast(msg, bad) { const t = h(`div.toast${bad ? '.bad' : ''}`, msg); document.getElementById('toasts').append(t); setTimeout(() => t.remove(), bad ? 7000 : 3500); }
+export function toast(msg, bad, onclick) { const t = onclick ? h('button.toast', { onclick: () => { t.remove(); onclick(); } }, msg) : h(`div.toast${bad ? '.bad' : ''}`, msg); document.getElementById('toasts').append(t); setTimeout(() => t.remove(), bad || onclick ? 7000 : 3500); }
 export const attempt = async (fn, btn) => { if (btn) btn.disabled = true; try { return await fn(); } catch (e) { toast(e.message, true); } finally { if (btn) btn.disabled = false; } };
 
 export function dialog(title, build, wide) {

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import http from 'node:http';
+import { execFileSync, spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import WebSocket from 'ws';
 
@@ -54,6 +55,7 @@ test('viewers can watch but not change or see addresses', async () => {
   assert.equal(list[0].name, 'Drive'); assert.equal(list[0].main, undefined);
   for (const [m, p] of [['POST', '/api/cameras'], ['PUT', `/api/cameras/${cam}`], ['DELETE', `/api/cameras/${cam}`], ['GET', '/api/settings'], ['GET', '/api/users']]) assert.equal((await call(m, p, null, viewer)).status, 403, p);
 });
+const watch = (t) => new Promise((ok, no) => { const got = [], w = new WebSocket(`ws://127.0.0.1:${port}/ws/play?camera=${cam}&t=${t}`, { headers: { cookie: viewer } }); w.on('message', (d, bin) => { got.push(bin ? d : JSON.parse(d)); if (bin) w.send(String(d.length)); }); w.on('close', () => ok(got)); w.on('error', no); });
 test('streams live video, starting on a keyframe', async () => {
   await until(async () => (await call('GET', '/api/cameras', null, viewer)).data[0].status === 'online');
   const got = [], w = new WebSocket(`ws://127.0.0.1:${port}/ws/live?camera=${cam}&quality=low`, { headers: { cookie: viewer } });
@@ -64,13 +66,35 @@ test('streams live video, starting on a keyframe', async () => {
 test('records, detects, plays back and exports', async () => {
   const tl = await until(async () => { const n = Date.now(), t = (await call('GET', `/api/cameras/${cam}/timeline?start=${n - 6e5}&end=${n}`, null, viewer)).data; return t.ranges[0]?.[1] - t.ranges[0]?.[0] > 9000 && t.events.length && t; }, 40000);
   assert.equal(tl.ranges.length, 1);
-  const play = await call('GET', `/api/cameras/${cam}/play?t=0`, null, viewer);
-  assert.equal(Number(play.headers.get('x-start')), tl.ranges[0][0]); assert.match(play.headers.get('x-mime'), /avc1.*mp4a/); assert.ok(play.data.length > 100000);
+  const play = await watch(0);
+  assert.equal(play[0].start, tl.ranges[0][0]); assert.match(play[0].mime, /avc1.*mp4a/); assert.equal(play.at(-1).type, 'end');
+  assert.ok(play.filter(Buffer.isBuffer).reduce((n, b) => n + b.length, 0) > 100000);
   const clip = await call('GET', `/api/cameras/${cam}/export?start=${tl.ranges[0][0] + 2000}&end=${tl.ranges[0][0] + 7000}`, null, viewer);
   assert.equal(clip.status, 200); assert.equal(clip.data.toString('latin1', 4, 8), 'ftyp');
-  assert.equal((await call('GET', `/api/cameras/${cam}/play?t=${Date.now() + 1e6}`, null, viewer)).status, 404);
+  assert.deepEqual(await watch(Date.now() + 1e6), [{ type: 'none' }]);
   const ev = (await call('GET', '/api/events', null, viewer)).data[0];
   assert.equal((await until(async () => { const r = await call('GET', `/api/events/${ev.id}/thumb.jpg`, null, viewer); return r.status === 200 && r; })).data.readUInt16BE(0), 0xffd8);
+});
+test('alarms: rules are checked, previewed and sent', async (t) => {
+  const hits = [], hook = http.createServer(async (q, r) => { let b = ''; for await (const c of q) b += c; hits.push(JSON.parse(b)); r.end(); }).listen(0, '127.0.0.1'); t.after(() => hook.close());
+  await new Promise((r) => hook.once('listening', r));
+  assert.equal((await call('GET', '/api/alarms', null, viewer)).status, 403);
+  assert.equal((await call('GET', '/api/alarms', null, admin)).data.length, 1, 'starts with one default alarm');
+  assert.equal((await call('POST', '/api/alarms', { name: 'x', types: [] }, admin)).status, 400);
+  const a = { name: 'Moving', types: ['motion', 'person', 'vehicle'], cameras: [cam], webhook: `http://127.0.0.1:${hook.address().port}/`, cooldown: 0, notify: true };
+  const { id } = (await call('POST', '/api/alarms', a, admin)).data;
+  assert.ok((await call('POST', '/api/alarms/preview', a, admin)).data.count >= 1);
+  assert.equal((await call('POST', '/api/alarms/preview', { ...a, types: ['animal'] }, admin)).data.count, 0);
+  const got = await until(() => hits[0]); assert.equal(got.alarm, 'Moving'); assert.equal(got.camera, 'Drive');
+  assert.equal((await call('PUT', `/api/alarms/${id}`, { enabled: false }, admin)).status, 200);
+  assert.equal((await call('GET', '/api/alarms', null, admin)).data[1].webhook, a.webhook);
+});
+test('privacy zones are black in what is stored', async () => {
+  const c = (await call('POST', '/api/cameras', { name: 'Private', main: 'demo:front-door', sub: '', config: { zones: [{ name: 'Door', kind: 'privacy', points: [[0, 0], [0.5, 0], [0.5, 1], [0, 1]] }] } }, admin)).data;
+  const seg = await until(async () => { const n = Date.now(); return (await call('GET', `/api/cameras/${c.id}/timeline?start=${n - 6e5}&end=${n}`, null, admin)).data.ranges[0]; }, 40000);
+  const clip = path.join(dir, 'private.mp4'); fs.writeFileSync(clip, (await call('GET', `/api/cameras/${c.id}/export?start=${seg[0]}&end=${seg[1]}`, null, admin)).data);
+  const light = (x) => execFileSync('ffmpeg', ['-v', 'error', '-i', clip, '-vf', `crop=iw/2-16:ih:${x}:0,scale=1:1`, '-frames:v', '1', '-pix_fmt', 'gray', '-f', 'rawvideo', '-'])[0];
+  assert.ok(light(0) <= 18, `masked half is ${light(0)}`); assert.ok(light('iw/2+16') > 90);
 });
 test('stopping saves the last seconds of video', async () => {
   const before = Date.now();

@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS ev_cam ON events(camera_id, start);
 CREATE INDEX IF NOT EXISTS ev_start ON events(start);
 `);
+db.exec(`CREATE TABLE IF NOT EXISTS alarms (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, enabled INTEGER NOT NULL, config TEXT NOT NULL, last INTEGER)`);
+if (!db.prepare('PRAGMA table_info(cameras)').all().some((c) => c.name === 'onvif')) db.exec("ALTER TABLE cameras ADD COLUMN onvif TEXT NOT NULL DEFAULT ''");
 // Events left open by a crash or power cut never got an end time.
 db.exec('UPDATE events SET end = start + 10000 WHERE end IS NULL');
 

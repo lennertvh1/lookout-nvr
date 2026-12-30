@@ -25,13 +25,16 @@ export class MotionDetector {
   }
   setOptions({ sensitivity, zones }) {
     this.threshold = 28 - (Math.min(100, Math.max(1, sensitivity)) / 100) * 24; // luma steps
-    this.zones = zones.filter((z) => z.points?.length >= 3);
+    const usable = zones.filter((z) => z.points?.length >= 3);
+    this.zones = usable.filter((z) => !z.kind || z.kind === 'include');
+    this.ignored = usable.filter((z) => z.kind === 'exclude' || z.kind === 'privacy');
     // Bitmask per cell of the zones it belongs to. Without zones the whole picture counts.
     this.mask = new Uint32Array(this.cols * this.rows);
     for (let r = 0; r < this.rows; r++) for (let c = 0; c < this.cols; c++) {
       const x = (c + 0.5) / this.cols, y = (r + 0.5) / this.rows;
       let m = this.zones.length ? 0 : 1;
       this.zones.forEach((z, i) => { if (insidePolygon(x, y, z.points)) m |= 1 << i; });
+      if (this.ignored.some((z) => insidePolygon(x, y, z.points))) m = 0;
       this.mask[r * this.cols + c] = m;
     }
   }
@@ -73,6 +76,9 @@ export class MotionDetector {
       box: [x0 / cols, y0 / rows, (x1 + 1) / cols, (y1 + 1) / rows],
     };
   }
+  // Where an object stands: the middle of the bottom edge of its box.
+  zonesAt([x0, , x1, y1]) { const x = (x0 + x1) / 2, y = Math.min(0.999, y1); return this.zones.filter((z) => insidePolygon(x, y, z.points)).map((z) => z.name); }
+  isIgnored([x0, y0, x1, y1]) { const x = (x0 + x1) / 2, y = Math.min(0.999, y1); return this.ignored.some((z) => insidePolygon(x, y, z.points) || insidePolygon(x, (y0 + y1) / 2, z.points)); }
   // How many moving cells fall inside a normalised box: separates a passing car from a parked one.
   movingCellsIn(cells, [bx0, by0, bx1, by1]) {
     let n = 0;

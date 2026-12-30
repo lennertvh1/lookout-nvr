@@ -6,8 +6,8 @@ const dayStart = (t) => new Date(t).setHours(0, 0, 0, 0);
 
 // A ribbon of time under a fixed playhead: drag to scrub, scroll to zoom, click to jump.
 export class Timeline {
-  constructor(cameraId, { onSeek, onData = () => {} }) {
-    Object.assign(this, { cameraId, onSeek, onData, time: Date.now(), span: 2 * 36e5, days: new Map(), dragging: false });
+  constructor(cameras, { onSeek, onData = () => {} }) {
+    Object.assign(this, { cameras: [].concat(cameras), onSeek, onData, time: Date.now(), span: 2 * 36e5, days: new Map(), dragging: false });
     this.canvas = h('canvas', { tabIndex: 0, role: 'slider', 'aria-label': 'Recording timeline. Use the left and right arrow keys to move.' });
     this.peek = h('div.peek', { hidden: true });
     this.el = h('div.tl', this.canvas, this.peek);
@@ -42,9 +42,9 @@ export class Timeline {
     if (this.days.has(d)) return;
     const day = { ranges: [], events: [] };
     this.days.set(d, day);
-    api('GET', `/cameras/${this.cameraId}/timeline?start=${d}&end=${dayStart(d + 30 * 36e5)}`).then((r) => { Object.assign(day, r); this.draw(); this.onData(); }, () => setTimeout(() => this.days.delete(d), 3000));
+    for (const id of this.cameras) api('GET', `/cameras/${id}/timeline?start=${d}&end=${dayStart(d + 30 * 36e5)}`).then((r) => { day.ranges.push(...r.ranges.map(([a, b]) => [a, b, id])); day.events.push(...r.events); day.events.sort((a, b) => a.start - b.start); this.draw(); this.onData(); }, () => setTimeout(() => this.days.delete(d), 3000));
   }
-  addSegment(s, e) { const r = this.days.get(dayStart(s))?.ranges; if (!r) return; const l = r.at(-1); if (l && s - l[1] < 1500) l[1] = Math.max(l[1], e); else r.push([s, e]); this.draw(); }
+  addSegment(s, e, id) { const r = this.days.get(dayStart(s))?.ranges; if (!r) return; const l = r.findLast((x) => x[2] === id); if (l && s - l[1] < 1500) l[1] = Math.max(l[1], e); else r.push([s, e, id]); this.draw(); }
   addEvent(ev) { const l = this.days.get(dayStart(ev.start))?.events; if (!l) return; const i = l.findIndex((x) => x.id === ev.id); if (i < 0) l.push(ev); else l[i] = ev; this.draw(); this.onData(); }
   eventsOn(t) { return this.days.get(dayStart(t))?.events || []; }
   nextEvent(t, dir) { const all = [...this.days.values()].flatMap((d) => d.events).sort((a, b) => a.start - b.start); return dir > 0 ? all.find((e) => e.start - 2000 > t + 500) : all.findLast((e) => e.start - 2000 < t - 3000); }

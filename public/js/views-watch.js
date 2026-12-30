@@ -13,6 +13,7 @@ export const emptyState = () => h('div.empty', h('h1', 'No cameras yet'),
   h('p', isAdmin() ? 'Add a camera from your network, or start with a demo camera to look around.' : 'An administrator has to add a camera first.'),
   isAdmin() && h('a.btn.primary', { href: '#/cameras?add' }, icon('plus'), 'Add camera'));
 
+export { camName, evButton };
 export function openClip(ev) {
   dialog(`${TYPES[ev.type]} at ${camName(ev.camera)}`, (body, close) => {
     const video = h('video', { muted: true, playsInline: true, controls: false }), msg = h('div.msg', 'Loading…');
@@ -104,9 +105,12 @@ export function cameraView(root, id, q) {
   const liveB = h('button.live-btn', { onclick: goLive }, 'Live');
   const speed = h('select', { 'aria-label': 'Playback speed', onchange: () => { if (live && speed.value !== '1') { speed.value = '1'; toast('Live video plays at normal speed'); } pb?.setRate(Number(speed.value)); } }, ['0.25', '0.5', '1', '2', '4', '8'].map((s) => h('option', { value: s }, `${s}×`))); speed.value = '1';
   const date = h('input', { type: 'date', 'aria-label': 'Go to date', onchange: () => { if (!date.value) return; const [y, m, d] = date.value.split('-').map(Number), n = new Date(now()); seek(new Date(y, m - 1, d, n.getHours(), n.getMinutes()).getTime()); } });
-  function sync() { const p = video.paused && !live; setIcon(playB, p ? 'play' : 'pause', p ? 'Play' : 'Pause'); setIcon(muteB, video.muted ? 'mute' : 'sound', video.muted ? 'Turn sound on' : 'Turn sound off'); liveB.classList.toggle('on', !!live); liveB.setAttribute('aria-pressed', !!live); stampDot.className = `dot ${live ? 'offline' : ''}`; }
+  function sync() { const p = video.paused && !live; setIcon(playB, p ? 'play' : 'pause', p ? 'Play' : 'Pause'); setIcon(muteB, video.muted ? 'mute' : 'sound', video.muted ? 'Turn sound on' : 'Turn sound off'); liveB.classList.toggle('on', !!live); liveB.setAttribute('aria-pressed', !!live); ptzBox.hidden = !live; stampDot.className = `dot ${live ? 'offline' : ''}`; }
   const jump = (dir) => { const e = tl.nextEvent(now(), dir); if (e) seek(e.start - 2000, true); else toast(dir > 0 ? 'No later detections' : 'No earlier detections on this day'); };
   const photo = () => { if (!video.videoWidth) return; const c = h('canvas', { width: video.videoWidth, height: video.videoHeight }); c.getContext('2d').drawImage(video, 0, 0); c.toBlob((b) => { const a = h('a', { href: URL.createObjectURL(b), download: `${camName(id)} ${fmt.input(now()).replace(/:/g, '-')}.jpg` }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }, 'image/jpeg', 0.92); };
+  const ptzBox = h('div'); let ptzOn = null;
+  const paintPtz = () => { const c = camera(id), want = !!(c?.ptz && isAdmin()); if (want === ptzOn) return; ptzOn = want; ptzBox.replaceChildren(...(want ? [ptzPad(id)] : [])); };
+  stage.append(ptzBox);
   const pick = h('select', { 'aria-label': 'Camera', onchange: () => go(`/camera/${pick.value}${live ? '' : `?t=${Math.round(now())}`}`) }, state.cameras.map((c) => h('option', { value: c.id }, c.name))); pick.value = id;
   const side = h('div.side'), sideHead = h('h2'), list = h('div'); side.append(sideHead, list);
   function paintList(force) {
@@ -122,9 +126,33 @@ export function cameraView(root, id, q) {
   const tick = setInterval(() => { const t = now(); stampTxt.textContent = live ? `Live ${fmt.time(t)}` : fmt.full(t); tl.setTime(t); paintList(); if (document.activeElement !== date) date.value = fmt.input(t).slice(0, 10); }, 250);
   const keys = (e) => { if (/INPUT|SELECT|CANVAS|BUTTON/.test(e.target.tagName) || document.querySelector('dialog')) return; const f = { ' ': toggle, ArrowLeft: () => seek(now() - 1e4), ArrowRight: () => !live && seek(now() + 1e4), l: goLive }[e.key]; if (f) { e.preventDefault(); f(); } };
   document.addEventListener('keydown', keys);
-  const off = [on('segment', (s) => s.camera === id && tl.addSegment(s.start, s.end)), on('event', ({ event }) => event.camera === id && tl.addEvent(event)), on('status', (c) => { if (c.id === id && live) show(c.status === 'online' ? '' : c.error ? `${STATUS[c.status]}: ${c.error}` : STATUS[c.status]); })];
+  paintPtz();
+  const off = [on('cameras', paintPtz), on('segment', (s) => s.camera === id && tl.addSegment(s.start, s.end, id)), on('event', ({ event }) => event.camera === id && tl.addEvent(event)), on('status', (c) => { if (c.id === id && live) show(c.status === 'online' ? '' : c.error ? `${STATUS[c.status]}: ${c.error}` : STATUS[c.status]); })];
   if (q.get('t')) seek(Number(q.get('t')), true); else goLive();
   return () => { clearInterval(tick); document.removeEventListener('keydown', keys); off.forEach((f) => f()); live?.close(); pb?.close(); tl.destroy(); };
+}
+
+// Hold a button to move; letting go stops the camera.
+function ptzPad(id) {
+  const act = (b) => api('POST', `/cameras/${id}/ptz`, b);
+  const hold = (name, label, v) => {
+    let timer, busy;
+    const stop = async () => { if (!timer) return; clearInterval(timer); timer = null; await busy?.catch(() => {}); act({ action: 'stop' }).catch((e) => toast(e.message, true)); };
+    const go = () => { if (timer) return; const run = () => { busy = act({ action: 'move', ...v }); busy.catch((e) => { clearInterval(timer); timer = null; toast(e.message, true); }); }; timer = setInterval(run, 1000); run(); };
+    const b = iconBtn(name, label);
+    b.addEventListener('pointerdown', (e) => { b.setPointerCapture(e.pointerId); go(); });
+    for (const n of ['pointerup', 'pointercancel', 'blur']) b.addEventListener(n, stop);
+    b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } }); b.addEventListener('keyup', stop);
+    b.addEventListener('contextmenu', (e) => e.preventDefault());
+    return b;
+  };
+  const pos = h('select', { 'aria-label': 'Go to saved position', onchange: () => { const t = pos.value; pos.value = ''; if (t === '+') save(); else if (t === '-') manage(); else if (t) attempt(() => act({ action: 'goto', token: t })); } });
+  let presets = [];
+  const load = () => attempt(async () => { presets = (await api('GET', `/cameras/${id}/ptz`)).presets; pos.replaceChildren(h('option', { value: '' }, 'Positions'), ...presets.map((p) => h('option', { value: p.token }, p.name)), h('option', { value: '+' }, 'Save this position…'), presets.length > 0 && h('option', { value: '-' }, 'Remove a position…')); });
+  const save = () => dialog('Save this position', (b, close) => { const n = h('input', { placeholder: 'Gate' }), go = h('button.primary', { onclick: () => attempt(async () => { await act({ action: 'save', name: n.value }); await load(); close(); }, go) }, 'Save position'); b.append(h('label.f', 'Name', n), h('div.acts', go)); n.focus(); });
+  const manage = () => dialog('Remove a position', (b, close) => { b.append(h('div.list', presets.map((p) => h('div.item', h('span.grow', p.name), h('button.danger', { onclick: (e) => attempt(async () => { await act({ action: 'remove', token: p.token }); await load(); close(); }, e.currentTarget) }, 'Remove'))))); });
+  load();
+  return h('div.ptz', hold('up', 'Tilt up', { y: 0.5 }), hold('left', 'Pan left', { x: -0.5 }), hold('right', 'Pan right', { x: 0.5 }), hold('down', 'Tilt down', { y: -0.5 }), hold('plus', 'Zoom in', { zoom: 0.5 }), hold('minus', 'Zoom out', { zoom: -0.5 }), pos);
 }
 
 function exportDialog(id, t) {

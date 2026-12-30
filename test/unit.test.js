@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { Fmp4Splitter } from '../server/fmp4.js';
 import { FRAME, FRAME_BYTES, insidePolygon, MotionDetector } from '../server/motion.js';
-import { parseProbeMatch, streams } from '../server/onvif.js';
+import { Onvif, parseProbeMatch, streams } from '../server/onvif.js';
 
 const encode = (codec, extra) => execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=10:d=4', '-f', 'lavfi', '-i', 'sine=d=4', '-c:v', codec, ...extra, '-pix_fmt', 'yuv420p', '-c:a', 'aac',
   '-f', 'mp4', '-movflags', 'empty_moov+default_base_moof+delay_moov+frag_keyframe', '-frag_duration', '200000', 'pipe:1'], { maxBuffer: 1e8 });
@@ -51,11 +51,20 @@ test('motion: only counts inside zones', () => {
   assert.ok(insidePolygon(0.2, 0.5, zones[0].points));
 });
 
+test('motion: ignored areas do not count, whatever else is drawn', () => {
+  const m = new MotionDetector({ width: 1280, height: 720, zones: [{ name: 'Tree', kind: 'exclude', points: [[0.5, 0], [1, 0], [1, 1], [0.5, 1]] }] });
+  m.process(frame());
+  assert.equal(m.process(frame([[300, 100, 48, 48, 220]])).active, false);
+  assert.equal(m.process(frame([[60, 100, 48, 48, 220]])).active, true);
+  assert.ok(m.isIgnored([0.7, 0.2, 0.8, 0.6])); assert.ok(!m.isIgnored([0.1, 0.2, 0.2, 0.6]));
+});
+
 test('ONVIF: reads a discovery answer', () => {
   const d = parseProbeMatch('<a:Env><d:Scopes>onvif://www.onvif.org/name/Front%20Cam onvif://www.onvif.org/hardware/X100</d:Scopes><d:XAddrs>http://[fe80::1]/onvif http://10.0.0.5/onvif/device_service</d:XAddrs></a:Env>', '10.0.0.5');
   assert.deepEqual(d, { address: '10.0.0.5', url: 'http://10.0.0.5/onvif/device_service', name: 'Front Cam', model: 'X100' });
 });
 test('ONVIF: signs in and lists streams, largest first', async (t) => {
+  const moves = [];
   const srv = http.createServer(async (req, res) => {
     let b = ''; for await (const c of req) b += c;
     const send = (x, code = 200) => { res.writeHead(code); res.end(`<s:Envelope xmlns:s="x"><s:Body>${x}</s:Body></s:Envelope>`); };
@@ -63,14 +72,21 @@ test('ONVIF: signs in and lists streams, largest first', async (t) => {
     const [, digest] = b.match(/PasswordDigest">([^<]+)/), [, nonce] = b.match(/Base64Binary">([^<]+)/), [, created] = b.match(/<Created[^>]*>([^<]+)/);
     assert.ok(created.startsWith('2020-05-06T01:02'), 'uses the camera clock');
     if (crypto.createHash('sha1').update(Buffer.concat([Buffer.from(nonce, 'base64'), Buffer.from(`${created}p@ss`)])).digest('base64') !== digest) return send('<s:Fault><s:Code>ter:NotAuthorized</s:Code></s:Fault>', 400);
-    if (b.includes('GetCapabilities')) return send(`<tds:R><tt:Media><tt:XAddr>http://127.0.0.1:${srv.address().port}/media</tt:XAddr></tt:Media></tds:R>`);
-    if (b.includes('GetProfiles')) return send(['s', 'm'].map((k) => `<trt:Profiles fixed="true" token="${k}"><tt:Name>${k}</tt:Name><tt:VideoEncoderConfiguration token="e"><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>${k === 's' ? 640 : 2560}</tt:Width><tt:Height>360</tt:Height></tt:Resolution></tt:VideoEncoderConfiguration></trt:Profiles>`).join(''));
+    if (/ContinuousMove|<Stop|GotoPreset|SetPreset/.test(b)) { moves.push(b.match(/<Body>|<s:Body>([\s\S]*)<\/s:Body>/)[1]); return send('<r/>'); }
+    if (b.includes('GetPresets')) return send('<tptz:Preset token="1"><tt:Name>Gate &amp; path</tt:Name></tptz:Preset><tptz:Preset token="2"><tt:Name/></tptz:Preset>');
+    if (b.includes('GetCapabilities')) return send(`<tds:R><tt:PTZ><tt:XAddr>http://127.0.0.1:${srv.address().port}/ptz</tt:XAddr></tt:PTZ><tt:Media><tt:XAddr>http://127.0.0.1:${srv.address().port}/media</tt:XAddr></tt:Media></tds:R>`);
+    if (b.includes('GetProfiles')) return send(['s', 'm'].map((k) => `<trt:Profiles fixed="true" token="${k}"><tt:Name>${k}</tt:Name><tt:VideoEncoderConfiguration token="e"><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>${k === 's' ? 640 : 2560}</tt:Width><tt:Height>360</tt:Height></tt:Resolution></tt:VideoEncoderConfiguration><tt:PTZConfiguration token="z"><tt:Name>z</tt:Name></tt:PTZConfiguration></trt:Profiles>`).join(''));
     send(`<trt:R><trt:MediaUri><tt:Uri>rtsp://10.0.0.5/x?a=1&amp;b=${b.match(/ProfileToken>(\w)/)[1]}</tt:Uri></trt:MediaUri></trt:R>`);
   }).listen(0);
   t.after(() => srv.close());
   await new Promise((r) => srv.once('listening', r));
   const url = `http://127.0.0.1:${srv.address().port}/onvif`;
-  const s = await streams(url, 'admin', 'p@ss');
+  const r = await streams(url, 'admin', 'p@ss'), s = r.streams;
+  assert.equal(r.ptz, true); assert.ok(r.onvif.startsWith('http://admin:p%40ss@'));
+  const o = await new Onvif(r.onvif).connect();
+  await o.move(0.5, 0, 0); await o.stop(); await o.goto('1');
+  assert.match(moves[0], /ContinuousMove.*<PanTilt x="0.5" y="0".*PT2S/); assert.match(moves[1], /<Stop/); assert.match(moves[2], /PresetToken>1</);
+  assert.deepEqual(await o.presets(), [{ token: '1', name: 'Gate & path' }, { token: '2', name: 'Position 2' }]);
   assert.deepEqual(s.map((x) => x.width), [2560, 640]);
   assert.equal(s[0].url, 'rtsp://admin:p%40ss@10.0.0.5/x?a=1&b=m');
   await assert.rejects(streams(url, 'admin', 'wrong'), /refused/);
