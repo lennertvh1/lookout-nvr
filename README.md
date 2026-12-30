@@ -17,7 +17,7 @@ A self-hosted camera recorder for your own network, in the style of UniFi Protec
 ## Start with Docker
 
 ```bash
-docker compose up -d --build
+docker compose up -d
 ```
 
 Open `http://<your-server>:7080` and create the administrator account straight away: until then, anyone on your network can.
@@ -37,6 +37,18 @@ npm run model
 ```bash
 npm start
 ```
+
+## Updates
+
+Lookout looks for a new release twice a day and shows a dot at **Settings** when there is one. You can turn that off there. To install it, use the update button of your server software, or run:
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+Recordings and settings are kept. Before a new version changes anything, the database is copied to `DATA_DIR/backups` (the last three copies stay).
+
+To publish a release, raise `version` in `package.json`, describe it at the top of `CHANGELOG.md` and push to `main`. GitHub then runs the tests, builds the image and creates the release. A push without a new version only runs the tests.
 
 ## Add cameras
 

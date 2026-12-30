@@ -5,7 +5,7 @@ import { cameraSettings, camerasView, settingsView } from './views-manage.js';
 
 const app = document.getElementById('app');
 const ROUTES = [[/^\/live$/, liveView, 'live'], [/^\/camera\/(\d+)$/, cameraView, 'live'], [/^\/detections$/, detectionsView, 'detections'], [/^\/cameras$/, camerasView, 'cameras'], [/^\/cameras\/(\d+)$/, cameraSettings, 'cameras'], [/^\/settings$/, settingsView, 'settings']];
-let main, rail, cleanup;
+let main, rail, cleanup, version;
 
 function route() {
   if (!main) return;
@@ -28,7 +28,13 @@ async function start() {
     h('button', { title: 'Sign out', 'aria-label': 'Sign out', onclick: async () => { await api('POST', '/logout').catch(() => {}); signOut(); } }, icon('logout'), h('span', `Sign out ${state.user.username}`)));
   app.replaceChildren(h('div.shell', rail, main));
   connect(); route();
+  badge();
 }
+function badge() {
+  if (state.user?.role !== 'admin') return;
+  api('GET', '/update').then((u) => { const a = rail.querySelector('[data-n=settings]'); a.classList.toggle('new', u.available); a.title = u.available ? `Settings: version ${u.latest} is available` : 'Settings'; a.setAttribute('aria-label', a.title); }, () => {});
+}
+on('update', badge);
 function signOut() { cleanup?.(); cleanup = main = null; state.user = null; disconnect(); document.querySelectorAll('dialog').forEach((d) => d.close()); gate(false); }
 
 function gate(setup) {
@@ -41,7 +47,10 @@ function gate(setup) {
 addEventListener('hashchange', route);
 bus.addEventListener('signedout', () => state.user && signOut());
 let down;
-on('link', (up) => { if (!up && state.user) { down = true; toast('Connection to the server lost. Trying again…', true); } else if (down) { down = false; toast('Connected again'); } });
+on('link', async (up) => {
+  // After an update the server has new pages; an open tab has to load them.
+  if (up) { const s = await api('GET', '/session').catch(() => null); if (s?.version) { if (version && s.version !== version) return location.reload(); version = s.version; } }
+  if (!up && state.user) { down = true; toast('Connection to the server lost. Trying again…', true); } else if (down) { down = false; toast('Connected again'); } });
 const told = new Set();
 on('event', ({ event: e }) => {
   if (localStorage.getItem('notify') !== '1' || !document.hidden || e.type === 'motion' || told.has(`${e.id}${e.type}`) || window.Notification?.permission !== 'granted') return;

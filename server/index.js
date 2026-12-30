@@ -13,6 +13,7 @@ import { addCamera, cameras, deleteCamera, orderCameras, startAll, stopAll, upda
 import { exportClip, play } from './playback.js';
 import { diskUsage, removeEvents, sweep } from './storage.js';
 import { detector, initDetector } from './detect.js';
+import { backupOnUpgrade, checkUpdate, scheduleUpdates, update, VERSION } from './update.js';
 import { discover, streams } from './onvif.js';
 
 const TYPES = ['person', 'vehicle', 'animal', 'motion'];
@@ -63,7 +64,7 @@ const time = (q, k, d) => { const v = Number(q.get(k) ?? d); return Number.isFin
 const password = (p) => (typeof p === 'string' && p.length >= 8 && p.length <= 200 ? p : bad('Use a password of at least 8 characters'));
 
 const routes = [
-  ['GET', '/api/session', 'open', ({ user }) => ({ user, setup: !get('SELECT 1 x FROM users') })],
+  ['GET', '/api/session', 'open', ({ user }) => ({ user, setup: !get('SELECT 1 x FROM users'), ...(user && { version: VERSION }) })],
   ['POST', '/api/setup', 'open', async ({ req, res, body }) => {
     if (get('SELECT 1 x FROM users')) throw new HttpError(403, 'Setup is already done');
     const name = str(body.username, 'username', 40), hash = await auth.hashPassword(password(body.password));
@@ -138,11 +139,14 @@ const routes = [
     memory: { total: os.totalmem(), free: os.freemem() }, uptime: process.uptime(), detector, eventsToday: get('SELECT COUNT(*) n FROM events WHERE start>?', Date.now() - 86400e3).n,
     perCamera: Object.fromEntries(all('SELECT camera_id, SUM(bytes) b, MIN(start) s FROM segments GROUP BY camera_id').map((r) => [r.camera_id, { bytes: r.b, since: r.s }])),
   })],
+  ['GET', '/api/update', 'admin', () => update],
+  ['POST', '/api/update/check', 'admin', () => checkUpdate()],
   ['GET', '/api/settings', 'admin', () => getSettings()],
   ['PUT', '/api/settings', 'admin', ({ body }) => {
     const s = {};
     if ('maxStorageGB' in body) s.maxStorageGB = num(body.maxStorageGB, 'Storage limit', 0, 1e6);
     if ('minFreePercent' in body) s.minFreePercent = num(body.minFreePercent, 'Free space', 1, 90);
+    if ('checkUpdates' in body) s.checkUpdates = !!body.checkUpdates;
     if ('webhookUrl' in body) s.webhookUrl = body.webhookUrl === '' || /^https?:\/\/\S+$/.test(body.webhookUrl) ? body.webhookUrl : bad('The webhook address must start with http:// or https://');
     if ('webhookTypes' in body) s.webhookTypes = TYPES.filter((t) => Array.isArray(body.webhookTypes) && body.webhookTypes.includes(t));
     saveSettings(s); sweep();
@@ -239,7 +243,7 @@ server.on('upgrade', (req, sock, head) => {
   });
 });
 setInterval(() => { for (const w of sockets) { if (!w.alive) { w.terminate(); continue; } w.alive = false; w.ping(); } }, 20000).unref();
-bus.on('push', (m) => { for (const w of listeners) w.send(JSON.stringify(m.type === 'camera' && !w.admin ? { ...m, error: '' } : m)); });
+bus.on('push', (m) => { for (const w of listeners) if (m.type !== 'update' || w.admin) w.send(JSON.stringify(m.type === 'camera' && !w.admin ? { ...m, error: '' } : m)); });
 
 async function webhook(url, payload) {
   const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(8000) });
@@ -253,11 +257,14 @@ bus.on('detection', (d) => {
   }
 });
 
+const saved = backupOnUpgrade();
+if (saved) console.log(`Database copied to ${saved}`);
 await initDetector();
 startAll();
 setInterval(sweep, 60000).unref();
 setTimeout(sweep, 5000).unref();
-server.listen(PORT, HOST, () => console.log(`Lookout is running on http://localhost:${PORT} (object recognition: ${detector.ready ? 'on' : detector.reason})`));
+scheduleUpdates();
+server.listen(PORT, HOST, () => console.log(`Lookout ${VERSION} is running on http://localhost:${PORT} (object recognition: ${detector.ready ? 'on' : detector.reason})`));
 let closing = false;
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, async () => { if (closing) return; closing = true; await stopAll(); process.exit(0); });
 process.on('unhandledRejection', (e) => console.error('unhandled:', e));

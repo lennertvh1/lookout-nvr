@@ -1,7 +1,7 @@
 services:
   lookout:
-    build: .
-    image: lookout-nvr
+    image: ghcr.io/lennertvh1/lookout-nvr:latest
+    # To build it yourself instead, replace the line above with: build: .
     container_name: lookout
     restart: unless-stopped
     stop_grace_period: 20s

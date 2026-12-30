@@ -8,5 +8,6 @@ RUN npm run model
 ENV NODE_ENV=production DATA_DIR=/data
 VOLUME /data
 EXPOSE 7080
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||7080)+'/api/session').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
 STOPSIGNAL SIGTERM
 CMD ["node", "--disable-warning=ExperimentalWarning", "server/index.js"]

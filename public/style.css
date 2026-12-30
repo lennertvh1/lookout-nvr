@@ -49,6 +49,8 @@ label.c { display: flex; align-items: center; gap: 9px; min-height: 30px; cursor
 .brand img { width: 28px; height: 28px; }
 .rail a, .rail > button { display: flex; justify-content: flex-start; align-items: center; gap: 11px; padding: 9px 10px; border: 0; background: none; border-radius: var(--r); color: var(--dim); text-decoration: none; font-weight: 550; }
 .rail a:hover, .rail > button:hover { background: var(--hover); color: var(--text); }
+.rail a { position: relative; } .rail a.new::after { content: ""; position: absolute; left: 26px; top: 7px; width: 9px; height: 9px; border-radius: 50%; background: var(--person); border: 2px solid var(--panel); box-sizing: content-box; }
+.notes { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--raise); border-radius: var(--r); padding: 10px 12px; max-height: 260px; overflow: auto; }
 .rail a[aria-current] { background: var(--accent-soft); color: var(--accent); }
 main { min-width: 0; min-height: 0; overflow: auto; }
 .bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 18px; min-height: 60px; }

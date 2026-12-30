@@ -41,6 +41,7 @@ export const run = (sql, ...a) => stmt(sql).run(...a);
 const DEFAULTS = {
   maxStorageGB: 0,      // 0 = use the disk until only minFreePercent is left
   minFreePercent: 10,
+  checkUpdates: true,
   webhookUrl: '',
   webhookTypes: ['person', 'vehicle', 'animal'],
 };
