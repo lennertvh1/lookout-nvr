@@ -148,7 +148,7 @@ function devicePanel(root, id, { close, stats, gone }) {
     Overview: [facts, h('div.acts', h('a.btn', { href: `#/camera/${id}` }, 'Open live view'), h('a.btn', { href: `#/detections?camera=${id}` }, 'Detections'), again)],
     General: [f('Name', name), en.el, f('Recording stream', main), f('Preview stream', sub, c.subFailed ? 'This stream did not answer, so the recording stream is used instead.' : 'Optional low resolution stream for the live grid and detection.'), f('ONVIF address', onvif, c.ptz ? 'Connected. This camera can be moved from its live view.' : c.ptzError || 'Optional. Lets you pan, tilt and zoom cameras that have a motor.'), h('div', tr.el, h('p.hint', 'Turn this on if live video stays black in your browser. It uses much more processor time.')), h('div.sect', h('p.dim', 'Removing a camera also deletes its recordings and detections.'), h('div.acts', remove))],
     Recording: [f('Record', mode), f('Keep for (days)', keep, 'Older footage is removed sooner when the disk is full.'), au.el],
-    Detections: [h('div', types.els), h('label.f', h('span', 'Motion sensitivity ', val), sens, h('small', 'Lower this if rain, shadows or trees cause detections.'))],
+    Detections: [h('div', types.els), h('label.f', h('span', 'Motion sensitivity ', val), sens, h('small', 'Rain and parked vehicles are ignored. Lower this if shadows or trees still cause detections.'))],
     Zones: [zoneEditor(c, zones)],
   };
   const tabs = h('div.tabs', { role: 'tablist' }), panes = Object.fromEntries(Object.entries(pages).map(([k, v]) => [k, h('div.form', { role: 'tabpanel', hidden: true, 'aria-label': k }, v)]));

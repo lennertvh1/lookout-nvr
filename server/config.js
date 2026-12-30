@@ -15,4 +15,5 @@ export const HWACCEL = process.env.FFMPEG_HWACCEL || '';
 export const SEGMENT_SECONDS = 10;
 
 for (const d of [DATA, RECORDINGS, THUMBS]) fs.mkdirSync(d, { recursive: true });
-for (const d of [RUN, TMP]) { fs.rmSync(d, { recursive: true, force: true }); fs.mkdirSync(d, { recursive: true }); }
+// Only the server itself may do this, at its start: other scripts can load this file while it is recording.
+export function clearTemporary() { for (const d of [RUN, TMP]) { fs.rmSync(d, { recursive: true, force: true }); fs.mkdirSync(d, { recursive: true }); } }
