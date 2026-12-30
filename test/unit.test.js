@@ -119,3 +119,16 @@ test('moving: a parked car is not reported, also when partly hidden; driving off
   seen = 0; for (let i = 0; i < 8; i++) seen += o.see(car(0.85 - i * 0.05, 0.1, 0.99 - i * 0.05, 0.25), t += 400).length;
   assert.ok(seen >= 6, `arrives (${seen})`);
 });
+test('moving: headlights of a car outside the zone are dropped, other motion is told after a moment', () => {
+  const zones = [{ name: 'Drive', points: [[0, 0.5], [1, 0.5], [1, 1], [0, 1]] }];
+  for (const car of [true, false]) {
+    const w = new Watch(new MotionDetector({ width: 1280, height: 720, zones })), told = [];
+    for (let i = 0; i < 60; i++) {
+      const t = i * 200, r = w.frame(frame(i > 4 && i < 20 ? [[i * 14, 150, 24, 48, 220]] : []), t, { sees: true });
+      if (r.look) assert.equal(w.found(car && i > 12 && i < 20 ? [{ label: 'vehicle', score: 0.8, box: [i * 0.03, 0.1, i * 0.03 + 0.2, 0.3] }] : [], r.maybe, t).length, 0);
+      if (r.moving) told.push(r.moving);
+    }
+    assert.equal(told.length, car ? 0 : 1);
+    if (!car) { assert.ok(told[0].start <= 1200); assert.deepEqual(told[0].zones, ['Drive']); }
+  }
+});

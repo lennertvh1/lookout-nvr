@@ -292,13 +292,14 @@ export class Camera {
     if (!wants.length) return;
     const ev = this.event, watch = this.watch;
     if (ev && (now - ev.last > EVENT_IDLE || now - ev.start > EVENT_MAX)) this.#closeEvent(ev.last + 1000);
-    const { moving, maybe, look } = watch.frame(frame, now);
+    const { moving, maybe, look } = watch.frame(frame, now, { busy: !!this.event?.id, sees: detector.ready && wants.some((w) => w !== 'motion') });
+    if (watch.held?.at === now) watch.held.shot = fsp.readFile(this.snapshot).catch(() => null);
     if (moving) {
       const e = this.#open(now, moving.start);
-      e.last = now;
-      addMoment(e.activity, 'motion', now, 1000);
+      e.last = moving.times.at(-1);
+      for (const t of moving.times) addMoment(e.activity, 'motion', t, 1000);
       moving.zones.forEach((z) => e.zones.add(z));
-      if (wants.includes('motion')) this.#publish(e, 'motion', moving.score, moving.box, moving.zones);
+      if (wants.includes('motion')) this.#publish(e, 'motion', moving.score, moving.box, moving.zones, moving.shot);
     }
     if (!look || !detector.ready || !wants.some((w) => w !== 'motion')) return;
     const { motion } = this, shot = maybe.length ? fsp.readFile(this.snapshot).catch(() => null) : null; // the picture that belongs to this frame
@@ -306,7 +307,8 @@ export class Camera {
       if (!found) { watch.nextCalm = 0; return; }
       if (watch !== this.watch || motion !== this.motion || this.stopped) return;
       for (const f of watch.found(found, maybe, now)) if (wants.includes(f.label) && !motion.isIgnored(f.box)) {
-        const e = this.#open(now, now);
+        const h = watch.take(), e = this.#open(now, h ? h.start : now);
+        for (const t of h?.times || []) addMoment(e.activity, 'motion', t, 1000);
         e.last = Math.max(e.last, now);
         addMoment(e.activity, f.label, now, 2500);
         this.#publish(e, f.label, f.score, f.box, motion.zonesAt(f.box), shot);
@@ -314,7 +316,7 @@ export class Camera {
     });
   }
   #open(now, start) {
-    return (this.event ||= { start: Math.max(start, now - 2000), last: now, labels: {}, zones: new Set(), score: 0, box: null, id: null, seen: {}, activity: {} });
+    return (this.event ||= { start: Math.max(start, now - 6000), last: now, labels: {}, zones: new Set(), score: 0, box: null, id: null, seen: {}, activity: {} });
   }
   #publish(e, label, score, box, zonesNow, shot) {
     const type = PRIORITY.find((p) => p === label || p in e.labels);

@@ -74,12 +74,14 @@ export class Objects {
   constructor() { this.parked = []; this.recent = []; }
   // cover(box): which part of the box is filled by something that travels
   see(found, now, cover = () => 0) {
-    this.parked = this.parked.filter((p) => now - p.last < 24 * 3600e3);
+    this.parked = this.parked.filter((p) => now - p.last < Math.min(24 * 3600e3, Math.max(15 * 60e3, (p.last - p.first) * 3))) /* a short stop is soon forgotten */;
     this.recent = this.recent.filter((t) => now - t.last < 60000);
     const out = [], used = new Set();
+    this.fresh = [];
     for (const f of found) {
       const p = this.parked.find((x) => sameSpot(x.box, f.box));
       if (p) { p.last = now; continue; }
+      this.fresh.push(f);
       let t = null, best = 0.1;
       for (const r of this.recent) { const s = share(r.box, f.box); if (!used.has(r) && r.label === f.label && s > best) { best = s; t = r; } }
       if (!t) this.recent.push(t = { label: f.label, from: f.box, still: f.box, since: now, looks: 0, moving: false });
@@ -89,7 +91,7 @@ export class Objects {
       if (sameSpot(t.still, f.box)) t.looks++; else { t.still = f.box; t.since = now; t.looks = 1; }
       // Someone who stands still for a moment is still of interest; a vehicle that stops is parked.
       if (t.looks >= 3 && now - t.since >= (f.label === 'vehicle' ? 4000 : 30000)) {
-        this.parked.push({ box: t.still, last: now }); if (this.parked.length > 60) this.parked.shift();
+        this.parked.push({ box: t.still, first: t.since, last: now }); if (this.parked.length > 60) this.parked.shift();
         this.recent.splice(this.recent.indexOf(t), 1); continue;
       }
       if (t.moving) out.push(f);
@@ -99,22 +101,41 @@ export class Objects {
 }
 
 // Puts both together for one camera. The caller runs the recogniser on a picture when `look` says so.
+// Plain motion waits a few seconds when there are zones: the headlights of a car that passes outside them shine into
+// them, before and after the car itself is in the picture. Then it is dropped.
+const WAIT = 4000;
 export class Watch {
-  constructor(motion) { this.objects = new Objects(); this.use(motion); }
-  use(motion) { this.motion = motion; this.tracks = new Tracks(motion.cols, motion.rows); this.nextLook = 0; this.begun = 0; }
-  frame(picture, now) {
+  constructor(motion) { this.objects = new Objects(); this.passed = 0; this.use(motion); }
+  use(motion) { this.motion = motion; this.tracks = new Tracks(motion.cols, motion.rows); this.held = null; this.nextLook = 0; this.begun = 0; }
+  // busy: something is being recorded as an event already, so motion simply belongs to it
+  frame(picture, now, { busy = false, sees = false } = {}) {
     this.begun ||= now;
     const m = this.motion.process(picture), { maybe, sure } = this.tracks.step(m.active ? m.cells : null, now);
+    let moving = null;
+    if (sure.length) {
+      const seen = this.motion.describe(sure.flatMap((t) => t.spot.own)), start = Math.min(...sure.map((t) => t.first));
+      if (busy || !sees || !this.motion.zones.length) moving = { start, times: [now], ...seen };
+      else {
+        const h = (this.held ||= { start, times: [], score: 0 });
+        h.times.push(now); if (seen.score > h.score) Object.assign(h, seen, { at: now });
+      }
+    }
+    const h = this.held;
+    if (h && now - h.start >= WAIT + 1000) { this.held = null; if (this.passed < h.start - 3000) moving = h; }
     // Now and then also look when nothing moves, to learn what stands still.
-    const look = now >= this.nextLook && (maybe.length > 0 || now >= (this.nextCalm || 0));
+    const look = now >= this.nextLook && (maybe.length > 0 || !!this.held || now >= (this.nextCalm || 0));
     if (look) { this.nextLook = now + 350; this.nextCalm = now + (now - this.begun < 12000 ? 2000 : 20000); }
-    return { look, maybe, moving: sure.length ? { start: Math.min(...sure.map((t) => t.first)), ...this.motion.describe(sure.flatMap((t) => t.spot.own)) } : null };
+    return { look, maybe, moving };
   }
+  // Motion that was waiting, when something recognised turns up.
+  take() { const h = this.held; this.held = null; return h; }
   found(list, maybe, now) {
     const { cols, rows } = this.motion;
     const count = (tracks, [x0, y0, x1, y1]) => tracks.reduce((n, t) => n + t.spot.own.filter((k) => { const x = (k % cols + 0.5) / cols, y = (((k / cols) | 0) + 0.5) / rows; return x > x0 && x < x1 && y > y0 && y < y1; }).length, 0);
     const going = maybe.filter((t) => t.far >= 1);
     const part = (b) => count(going, b) / Math.max(4, (b[2] - b[0]) * cols * (b[3] - b[1]) * rows);
-    return this.objects.see(list, now, part).filter((f) => f.score >= 0.45 && count(maybe, f.box) >= 2);
+    const out = this.objects.see(list, now, part).filter((f) => f.score >= 0.45 && count(maybe, f.box) >= 2);
+    if (this.objects.fresh.some((f) => f.label === 'vehicle' && !this.motion.zonesAt(f.box).length)) this.passed = now;
+    return out;
   }
 }
