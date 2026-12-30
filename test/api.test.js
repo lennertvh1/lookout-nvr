@@ -68,6 +68,8 @@ test('records, detects, plays back and exports', async () => {
   assert.equal(tl.ranges.length, 1);
   const play = await watch(0);
   assert.equal(play[0].start, tl.ranges[0][0]); assert.match(play[0].mime, /avc1.*mp4a/); assert.equal(play.at(-1).type, 'end');
+  const still = await call('GET', `/api/cameras/${cam}/frame.jpg?t=${tl.ranges[0][0] + 4500}`, null, viewer);
+  assert.equal(still.status, 200); assert.equal(still.data.readUInt16BE(0), 0xffd8); assert.equal((await call('GET', `/api/cameras/${cam}/frame.jpg?t=1000`, null, viewer)).status, 404);
   assert.ok(play.filter(Buffer.isBuffer).reduce((n, b) => n + b.length, 0) > 100000);
   const clip = await call('GET', `/api/cameras/${cam}/export?start=${tl.ranges[0][0] + 2000}&end=${tl.ranges[0][0] + 7000}`, null, viewer);
   assert.equal(clip.status, 200); assert.equal(clip.data.toString('latin1', 4, 8), 'ftyp');

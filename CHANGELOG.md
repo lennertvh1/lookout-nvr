@@ -1,5 +1,9 @@
 # Changes
 
+## 1.4.1
+
+- The picture moves along while you drag the timeline, for one camera and for several together.
+
 ## 1.4.0
 
 - New look: new colours in light and dark, a clearer typeface, and smooth transitions. Opening a camera grows it out of its tile. Animations are off if your device asks for less motion.

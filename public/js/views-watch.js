@@ -1,6 +1,6 @@
 // Live wall, single camera with timeline, and the detections library.
 import { api, camera, isAdmin, on, state } from './api.js';
-import { LivePlayer, Playback } from './player.js';
+import { LivePlayer, Playback, Scrub } from './player.js';
 import { Timeline } from './timeline.js';
 import { attempt, confirmBox, dialog, evSig, fitWall, fmt, h, icon, iconBtn, keyed, pic, say, setIcon, toast, TYPES, typeTag } from './ui.js';
 
@@ -105,7 +105,9 @@ export function cameraView(root, id, q) {
   let video, live, pb, wasMuted = true, drawnDay = 0, count = -1;
   const stage = h('div.stage'), holder = h('div'), msg = h('div.msg'), stampTxt = h('span.num'), stampDot = h('span.dot'), stamp = h('div.stamp', stampDot, stampTxt); stage.append(holder, msg, stamp);
   const show = (t) => say(msg, t);
-  const tl = new Timeline(id, { onSeek: (t) => seek(t), onData: () => paintList(true) });
+  const sc = new Scrub(id, () => pb, (gap) => show(gap && Date.now() - tl.time > 20000 ? 'No recording at this moment' : ''));
+  const scrub = (t) => { sc.to(t); stampTxt.textContent = fmt.full(t); stampDot.className = 'dot'; };
+  const tl = new Timeline(id, { onScrub: scrub, onSeek: (t) => { sc.end(); seek(t); }, onData: () => paintList(true) });
   const now = () => (pb ? pb.time : Date.now());
   const reset = () => {
     if (video) wasMuted = video.muted;
@@ -113,18 +115,19 @@ export function cameraView(root, id, q) {
     video = h('video', { muted: wasMuted, playsInline: true }); holder.replaceChildren(video);
     for (const e of ['play', 'pause']) video.addEventListener(e, sync);
   };
-  const goLive = () => { reset(); const c = camera(id); if (c?.status === 'online') video.poster = still(id); show(c?.status === 'online' ? 'Loading…' : STATUS[c?.status]); live = new LivePlayer(video, id, 'high', (s, m) => show(s === 'error' ? m : '')); speed.value = '1'; sync(); };
+  stage.insertBefore(sc.img, msg);
+  const goLive = () => { reset(); sc.hide(); const c = camera(id); if (c?.status === 'online') video.poster = still(id); show(c?.status === 'online' ? 'Loading…' : STATUS[c?.status]); live = new LivePlayer(video, id, 'high', (s, m) => show(s === 'error' ? m : '')); speed.value = '1'; sync(); };
   const seek = (t, play = !pb || pb.wantPlay) => {
     if (t > Date.now() - 3000) return goLive();
-    if (!pb) { reset(); pb = new Playback(video, id, { onState: (s, m) => { show(s === 'error' ? m : s === 'loading' ? 'Loading…' : ''); }, onEnd: () => goLive() }); pb.setRate(Number(speed.value)); }
-    pb.seek(t, play); sync();
+    if (!pb) { reset(); pb = new Playback(video, id, { onState: (s, m) => { if (s !== 'loading' && !sc.on) sc.hide(); show(s === 'error' ? m : s === 'loading' ? 'Loading…' : ''); }, onEnd: () => goLive() }); pb.setRate(Number(speed.value)); }
+    pb.resumeAt = 0; pb.seek(t, play); if (pb.target === null) { sc.hide(); show(''); } sync();
   };
   const toggle = () => { if (live) { const t = Date.now() - 1000; const f = video; f.pause(); live.close(); live = null; pb = new Playback(video, id, { onState: (s, m) => show(s === 'error' ? m : s === 'loading' ? 'Loading…' : ''), onEnd: goLive }); pb.target = t; pb.wantPlay = false; pb.resumeAt = t; sync(); } else if (pb.resumeAt) { const t = pb.resumeAt; pb.resumeAt = 0; pb.seek(t); sync(); } else if (video.paused) pb.play(); else pb.pause(); };
   const playB = iconBtn('pause', 'Pause', toggle), muteB = iconBtn('mute', 'Turn sound on', () => { video.muted = !video.muted; sync(); }); playB.classList.add('playb');
   const liveB = h('button.live-btn', { onclick: goLive }, 'Live');
   const speed = h('select', { 'aria-label': 'Playback speed', onchange: () => { if (live && speed.value !== '1') { speed.value = '1'; toast('Live video plays at normal speed'); } pb?.setRate(Number(speed.value)); } }, ['0.25', '0.5', '1', '2', '4', '8'].map((s) => h('option', { value: s }, `${s}×`))); speed.value = '1';
   const date = h('input', { type: 'date', 'aria-label': 'Go to date', onchange: () => { if (!date.value) return; const [y, m, d] = date.value.split('-').map(Number), n = new Date(now()); seek(new Date(y, m - 1, d, n.getHours(), n.getMinutes()).getTime()); } });
-  function sync() { const p = video.paused && !live; setIcon(playB, p ? 'play' : 'pause', p ? 'Play' : 'Pause'); setIcon(muteB, video.muted ? 'mute' : 'sound', video.muted ? 'Turn sound on' : 'Turn sound off'); liveB.classList.toggle('on', !!live); liveB.setAttribute('aria-pressed', !!live); ptzBox.hidden = !live; stampDot.className = `dot ${live ? 'live-dot' : ''}`; }
+  function sync() { const p = video.paused && !live && !(sc.on && pb?.wantPlay); setIcon(playB, p ? 'play' : 'pause', p ? 'Play' : 'Pause'); setIcon(muteB, video.muted ? 'mute' : 'sound', video.muted ? 'Turn sound on' : 'Turn sound off'); liveB.classList.toggle('on', !!live); liveB.setAttribute('aria-pressed', !!live); ptzBox.hidden = !live; stampDot.className = `dot ${live ? 'live-dot' : ''}`; }
   const jump = (dir) => { const e = tl.nextEvent(now(), dir); if (e) seek(e.start - 2000, true); else toast(dir > 0 ? 'No later detections' : 'No earlier detections on this day'); };
   const photo = () => { if (!video.videoWidth) return; const c = h('canvas', { width: video.videoWidth, height: video.videoHeight }); c.getContext('2d').drawImage(video, 0, 0); c.toBlob((b) => { const a = h('a', { href: URL.createObjectURL(b), download: `${camName(id)} ${fmt.input(now()).replace(/:/g, '-')}.jpg` }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }, 'image/jpeg', 0.92); };
   const ptzBox = h('div'); let ptzOn = null;
@@ -143,13 +146,13 @@ export function cameraView(root, id, q) {
     stage, side,
     h('div.dock', h('div.controls', iconBtn('prev', 'Previous detection', () => jump(-1)), iconBtn('back10', 'Back 10 seconds', () => seek(now() - 1e4)), playB, iconBtn('fwd10', 'Forward 10 seconds', () => !live && seek(now() + 1e4)), iconBtn('next', 'Next detection', () => jump(1)), liveB, speed, h('span.gap'), tl.zoom,
       muteB, iconBtn('photo', 'Save picture', photo), iconBtn('download', 'Export clip', () => exportDialog(id, now())), iconBtn('full', 'Full screen', () => (document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen?.()))), tl.el)));
-  const tick = setInterval(() => { const t = now(); stampTxt.textContent = live ? `Live ${fmt.time(t)}` : fmt.full(t); tl.setTime(t); paintList(); const cur = !live && tl.eventsOn(t).findLast((e) => t > e.start - 2500 && t < (e.end || Date.now()) + 1000); for (const e of list.children) if (e.hasAttribute('aria-current') !== (cur && e.dataset.key === String(cur.id))) e.toggleAttribute('aria-current'); if (document.activeElement !== date) date.value = fmt.input(t).slice(0, 10); }, 250);
+  const tick = setInterval(() => { if (tl.dragging) return; const t = now(); stampTxt.textContent = live ? `Live ${fmt.time(t)}` : fmt.full(t); tl.setTime(t); paintList(); const cur = !live && tl.eventsOn(t).findLast((e) => t > e.start - 2500 && t < (e.end || Date.now()) + 1000); for (const e of list.children) if (e.hasAttribute('aria-current') !== (cur && e.dataset.key === String(cur.id))) e.toggleAttribute('aria-current'); if (document.activeElement !== date) date.value = fmt.input(t).slice(0, 10); }, 250);
   const keys = (e) => { if (/INPUT|SELECT|CANVAS|BUTTON/.test(e.target.tagName) || document.querySelector('dialog')) return; const f = { ' ': toggle, ArrowLeft: () => seek(now() - 1e4), ArrowRight: () => !live && seek(now() + 1e4), l: goLive }[e.key]; if (f) { e.preventDefault(); f(); } };
   document.addEventListener('keydown', keys);
   paintPtz();
   const off = [on('cameras', paintPtz), on('segment', (s) => s.camera === id && tl.addSegment(s.start, s.end, id)), on('event', ({ event }) => event.camera === id && tl.addEvent(event)), on('status', (c) => { if (c.id === id && live) show(c.status === 'online' ? '' : c.error ? `${STATUS[c.status]}: ${c.error}` : STATUS[c.status]); })];
   if (q.get('t')) seek(Number(q.get('t')), true); else goLive();
-  return () => { clearInterval(tick); document.removeEventListener('keydown', keys); off.forEach((f) => f()); live?.close(); pb?.close(); tl.destroy(); };
+  return () => { clearInterval(tick); document.removeEventListener('keydown', keys); off.forEach((f) => f()); live?.close(); pb?.close(); sc.close(); tl.destroy(); };
 }
 
 // Hold a button to move; letting go stops the camera.

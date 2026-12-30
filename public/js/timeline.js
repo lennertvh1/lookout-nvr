@@ -7,7 +7,7 @@ const dayStart = (t) => new Date(t).setHours(0, 0, 0, 0);
 
 // A ribbon of time under a fixed playhead: drag to scrub, scroll to zoom, click to jump.
 export class Timeline {
-  constructor(cameras, { onSeek, onData = () => {}, names = [] }) {
+  constructor(cameras, { onSeek, onScrub = () => {}, onData = () => {}, names = [] }) {
     Object.assign(this, { cameras: [].concat(cameras), onSeek, onData, names, time: Date.now(), span: 36e5, vt: Date.now(), vs: 36e5, days: new Map(), dragging: false });
     this.canvas = h('canvas', { tabIndex: 0, role: 'slider', 'aria-label': 'Recording timeline. Use the left and right arrow keys to move.' });
     this.peek = h('div.peek', { hidden: true });
@@ -24,11 +24,12 @@ export class Timeline {
       pts.set(e.pointerId, e.clientX);
       if (pts.size === 2 && pinch) { moved = this.dragging = true; this.zoomTo(pinch.s * pinch.d / Math.max(20, this.#dist(pts))); return; }
       if (Math.abs(e.clientX - sx) > 4) moved = this.dragging = true;
-      if (moved && !pinch) { this.peek.hidden = true; this.time = Math.min(Date.now(), st - (e.clientX - sx) * this.span / c.clientWidth); this.draw(); }
+      if (moved && !pinch) { this.peek.hidden = true; this.time = Math.min(Date.now(), st - (e.clientX - sx) * this.span / c.clientWidth); this.draw(); onScrub(this.time); }
     });
     const up = (e) => {
       if (!pts.delete(e.pointerId) || pts.size) return;
       const wasPinch = pinch; pinch = null; this.dragging = false;
+      if (e.type === 'pointercancel' && moved && !wasPinch) return onSeek(this.time);
       if (e.type === 'pointercancel' || wasPinch) return this.draw();
       const hit = !moved && this.#eventAt(e.offsetX, e.offsetY);
       const t = moved ? this.time : hit ? hit.start - 2000 : this.#at(e.offsetX);

@@ -122,3 +122,41 @@ export class Playback {
   setRate(r) { this.rate = r; this.video.playbackRate = r; }
   close() { this.#stop(); this.video.removeEventListener('ended', this.fin); }
 }
+
+// Shows the picture of a moment while someone drags along the timeline. Footage that is already loaded moves along
+// directly; for the rest the server sends stills, one at a time and always the latest moment asked for.
+export class Scrub {
+  constructor(cameraId, playback, onGap = () => {}) {
+    Object.assign(this, { cameraId, playback, onGap, img: document.createElement('img'), want: null, busy: false, on: false });
+    this.img.className = 'still'; this.img.alt = ''; this.img.hidden = true;
+  }
+  to(t) {
+    this.on = true;
+    const p = this.playback(), v = p?.video;
+    if (p) v.pause();
+    if (p?.has(t)) {
+      this.want = null; this.hide(); this.onGap(false);
+      const go = () => { v.currentTime = (this.at - p.start) / 1000; };
+      this.at = t;
+      if (!v.seeking) go(); else if (!this.waiting) { this.waiting = true; v.addEventListener('seeked', () => { this.waiting = false; if (this.on && p.has(this.at)) go(); }, { once: true }); }
+      return;
+    }
+    this.want = Math.floor(t / 1000) * 1000; this.#load();
+  }
+  async #load() {
+    if (this.busy || this.want === null || this.want === this.shown) return;
+    const t = (this.shown = this.want); this.busy = true;
+    try {
+      const r = await fetch(`/api/cameras/${this.cameraId}/frame.jpg?t=${t}`), b = r.ok && await r.blob();
+      if (this.want !== null) {
+        if (b) { const url = URL.createObjectURL(b); this.img.src = url; await this.img.decode().catch(() => {}); if (this.url) URL.revokeObjectURL(this.url); this.url = url; }
+        if (this.want !== null) { this.img.hidden = !b; this.onGap(!b); }
+      }
+    } catch { /* the next move tries again */ }
+    this.busy = false; this.#load();
+  }
+  // Let go: the last still stays until the video itself is ready.
+  end() { this.on = false; this.want = null; }
+  hide() { this.want = null; this.shown = null; this.img.hidden = true; }
+  close() { this.hide(); this.on = false; if (this.url) URL.revokeObjectURL(this.url); }
+}

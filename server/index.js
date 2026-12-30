@@ -10,7 +10,7 @@ import { bus } from './bus.js';
 import * as auth from './auth.js';
 import { DEFAULT_CONFIG, eventJson, probe } from './camera.js';
 import { addCamera, cameras, deleteCamera, orderCameras, startAll, stopAll, updateCamera } from './manager.js';
-import { exportClip, play } from './playback.js';
+import { exportClip, play, still } from './playback.js';
 import { diskUsage, removeEvents, sweep } from './storage.js';
 import { detector, initDetector } from './detect.js';
 import { backupOnUpgrade, checkUpdate, scheduleUpdates, update, VERSION } from './update.js';
@@ -167,6 +167,7 @@ const routes = [
     try { await sendWebhook(webhook, { test: true, alarm: 'Test', type: 'person', camera: 'Test camera', start: new Date().toISOString() }); } catch (e) { bad(`Webhook failed: ${e.cause?.code || e.message}`); }
     return {};
   }],
+  ['GET', '/api/cameras/:id/frame.jpg', 'viewer', ({ p, q, res }) => still(res, cam(p.id).id, time(q, 't'))],
   ['GET', '/api/cameras/:id/export', 'viewer', ({ p, q, res }) => {
     const s = time(q, 'start'), e = time(q, 'end');
     if (!(e > s && e - s <= 3 * 3600e3)) bad('A clip can be at most 3 hours long');

@@ -58,3 +58,35 @@ export async function exportClip(res, cam, start, end) {
     await new Promise((r) => { const s = fs.createReadStream(out); s.on('close', r); res.on('close', () => s.destroy()); s.pipe(res); });
   } finally { await fsp.rm(out, { force: true }); }
 }
+
+// One still picture of a moment, to look through recordings while dragging. The nearest earlier keyframe is quick to
+// read. Only a few run at once, and requests that the viewer has given up on are skipped.
+const stills = new Map(), queue = [];
+let busy = 0;
+const grab = (file, at) => new Promise((ok) => {
+  const p = spawn('ffmpeg', ['-v', 'error', '-threads', '1', '-noaccurate_seek', ...(at > 0 ? ['-ss', String(at)] : []), '-skip_frame', 'nokey', '-i', `file:${file}`, '-an', '-frames:v', '1', '-vf', "scale=-2:'min(540,ih)'", '-q:v', '5', '-f', 'mjpeg', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 6000, killSignal: 'SIGKILL' });
+  const parts = []; p.stdout.on('data', (d) => parts.push(d)); p.on('error', () => ok(null)); p.on('close', () => ok(parts.length ? Buffer.concat(parts) : null));
+});
+const next = () => { while (busy < 3 && queue.length) { busy++; queue.shift()().finally(() => { busy--; next(); }); } };
+export function still(res, cameraId, t) {
+  const seg = get('SELECT * FROM segments WHERE camera_id=? AND start<=? AND end>? ORDER BY start DESC LIMIT 1', cameraId, t, t - GAP);
+  if (!seg) { res.writeHead(404, { 'content-type': 'application/json' }); return res.end('{"error":"No recording at this moment"}'); }
+  const at = Math.max(0, Math.floor((Math.min(t, seg.end) - seg.start) / 1000)), key = `${seg.id}:${at}`;
+  const send = (b) => {
+    if (res.destroyed) return;
+    if (!b) { res.writeHead(404); return res.end(); }
+    res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': b.length, 'cache-control': 'private, max-age=60' }); res.end(b);
+  };
+  if (stills.has(key)) { const b = stills.get(key); stills.delete(key); stills.set(key, b); return send(b); }
+  return new Promise((done) => {
+    queue.push(async () => {
+      try {
+        if (res.destroyed) return;
+        const file = path.join(RECORDINGS, seg.path), b = await grab(file, at) || await grab(file, 0);
+        if (b) { stills.set(key, b); if (stills.size > 250) stills.delete(stills.keys().next().value); }
+        send(b);
+      } finally { done(); }
+    });
+    next();
+  });
+}
