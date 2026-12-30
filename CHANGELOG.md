@@ -1,5 +1,11 @@
 # Changes
 
+## 1.4.2
+
+- Rain, insects and noise no longer count as motion: something has to travel through the picture for about a second. In heavy rain it is followed for longer.
+- Parked vehicles are remembered and no longer reported, also when rain falls in front of them or someone hides part of them. A vehicle that arrives or drives off still is.
+- Temporary files are only cleared when the server itself starts.
+
 ## 1.4.1
 
 - The picture moves along while you drag the timeline, for one camera and for several together.

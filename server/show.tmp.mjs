@@ -1,0 +1,6 @@
+import fs from 'node:fs'; import {MotionDetector} from './motion.js';
+const hm=(t)=>new Date(t).toISOString().slice(11,19),want=process.argv.slice(2).map(s=>s.split('/'));const mo=new MotionDetector({width:2688,height:1512}),C=mo.cols,R=mo.rows;
+const all=[];for(const f of fs.readdirSync('/out').filter(x=>x.endsWith('.jsonl')).sort())for(const l of fs.readFileSync('/out/'+f,'utf8').split('\n')){const h=l&&hm(+l.slice(5,18));if(l&&want.some(([a,b])=>h>=a&&h<=b))all.push(JSON.parse(l))}
+for(const [a,b] of want){const fr=all.filter(r=>hm(r.t)>=a&&hm(r.t)<=b).map(r=>{const q=Buffer.from(r.l,'base64');return {...r,l:Float32Array.from(new Uint16Array(q.buffer.slice(q.byteOffset,q.byteOffset+q.length)),x=>x/200)}});if(!fr.length)continue;
+const med=Array.from({length:C*R},(_,i)=>{const v=fr.map(f=>f.l[i]).sort((x,y)=>x-y);return v[v.length>>1]});console.log('=='+a,fr.length);
+const st=Math.max(1,Math.floor(fr.length/6));for(let j=0;j<fr.length;j+=st){const f=fr[j];let up=0,dn=0,s='';for(let y=0;y<R;y+=2){for(let x=0;x<C;x++){const d=(f.l[y*C+x]-med[y*C+x]+(y+1<R?f.l[(y+1)*C+x]-med[(y+1)*C+x]:0))/2;s+=d>40?'#':d>12?'+':d<-40?'@':d<-12?'-':'.'}s+='\n'}console.log(hm(f.t),(f.d||[]).map(o=>o.label+o.score+'['+o.box.map(v=>v.toFixed(2))+']').join(' '));console.log(s)}}
