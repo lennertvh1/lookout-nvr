@@ -1,5 +1,13 @@
 # Changes
 
+## 1.4.0
+
+- New look: new colours in light and dark, a clearer typeface, and smooth transitions. Opening a camera grows it out of its tile. Animations are off if your device asks for less motion.
+- Each kind of detection has its own colour everywhere. The four colours are also distinct for people who are colour blind.
+- Live: today's detections per type, cameras that always fit the screen, and a label on the picture while something is seen.
+- Detections: a chart of the day per hour. Choose an hour to see only that hour.
+- Playback: every camera has its own lane on the timeline. Buttons set the timeline to 10 minutes, 1, 6 or 24 hours.
+
 ## 1.3.0
 
 - The clip window marks on its bar when there was movement and when a person, vehicle or animal was seen. Click a label to go there.

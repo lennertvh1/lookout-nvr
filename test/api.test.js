@@ -73,6 +73,9 @@ test('records, detects, plays back and exports', async () => {
   assert.equal(clip.status, 200); assert.equal(clip.data.toString('latin1', 4, 8), 'ftyp');
   assert.deepEqual(await watch(Date.now() + 1e6), [{ type: 'none' }]);
   const ev = (await call('GET', '/api/events', null, viewer)).data[0];
+  const sum = (await call('GET', `/api/events/summary?from=${ev.start - 1000}&to=${ev.start + 3599e3}&camera=${cam}`, null, viewer)).data;
+  assert.equal(sum[0].slot, 0); assert.ok(sum.reduce((n, x) => n + x.n, 0) >= 1);
+  assert.equal((await call('GET', '/api/events/summary?from=0&to=9e12', null, viewer)).status, 400);
   assert.ok(ev.activity.motion[0][0] >= ev.start, 'keeps when the movement was');
   assert.equal((await until(async () => { const r = await call('GET', `/api/events/${ev.id}/thumb.jpg`, null, viewer); return r.status === 200 && r; })).data.readUInt16BE(0), 0xffd8);
 });

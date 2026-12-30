@@ -1,6 +1,6 @@
 // Camera management and settings.
-import { api, camera, isAdmin, loadCameras, on, state } from './api.js';
-import { attempt, confirmBox, dialog, fmt, h, icon, iconBtn, toast, TYPES } from './ui.js';
+import { api, bus, camera, isAdmin, loadCameras, on, state } from './api.js';
+import { attempt, confirmBox, dialog, fmt, h, icon, iconBtn, cycleTheme, say, toast, TYPES } from './ui.js';
 import { LivePlayer } from './player.js';
 import { emptyState } from './views-watch.js';
 
@@ -8,8 +8,8 @@ const STATUS = { connecting: 'Connecting', offline: 'Offline', disabled: 'Turned
 const MODES = { always: 'Always', events: 'Detections only', never: 'Never' };
 const stateTag = (c) => h('span.state', h(`span.dot.${c.status}`), STATUS[c.status]);
 const f = (label, input, hint) => h('label.f', label, input, hint && h('small', hint));
-const check = (label, checked, props) => { const i = h('input', { type: 'checkbox', checked, ...props }); return { el: h('label.c', i, label), i }; };
-const typeChecks = (sel) => { const m = Object.entries(TYPES).map(([k, t]) => [k, check(t, sel.includes(k))]); return { els: m.map(([, c]) => c.el), get: () => m.filter(([, c]) => c.i.checked).map(([k]) => k) }; };
+const check = (label, checked, props) => { const i = h('input', { type: 'checkbox', checked, ...props }); return { el: h('label.c.sw', i, label), i }; };
+const typeChecks = (sel) => { const m = Object.entries(TYPES).map(([k, t]) => { const c = check(t, sel.includes(k)); c.el.append(h('span.key', { data: { type: k } })); return [k, c]; }); return { els: m.map(([, c]) => c.el), get: () => m.filter(([, c]) => c.i.checked).map(([k]) => k) }; };
 const codec = (i) => (i ? `${i.width}×${i.height} ${i.codec === 'hevc' ? 'H.265' : i.codec === 'h264' ? 'H.264' : i.codec.toUpperCase()}` : 'Unknown format');
 
 const host = (u) => { try { return new URL(u.replace(/^\w+:/, 'http:')).hostname; } catch { return ''; } };
@@ -34,11 +34,11 @@ export function camerasView(root, id, q) {
     const rows = state.cameras.filter((c) => (filter === 'all' || (filter === 'online' ? c.status === 'online' : ['offline', 'connecting'].includes(c.status))) && `${c.name} ${address(c)}`.toLowerCase().includes(text));
     count.textContent = `${state.cameras.filter((c) => c.status === 'online').length} of ${state.cameras.length} online`;
     const focused = document.activeElement?.closest?.('tr')?.dataset.id;
-    body.replaceChildren(rows.length ? h('table.devices', h('thead', h('tr', ['Device', 'Status', 'Address', 'Video', 'Data rate', 'Recording', 'Storage'].map((t) => h('th', { scope: 'col' }, t)))), h('tbody', rows.map((c) => {
+    body.replaceChildren(rows.length ? h('table.devices', h('thead', h('tr', ['Device', 'Status', 'Address', 'Video', 'Data rate', 'Recording', 'Storage'].map((t, i) => h(`th${i > 3 ? '.c-more' : i > 1 ? '.c-mid' : ''}`, { scope: 'col' }, t)))), h('tbody', rows.map((c) => {
       const s = stats[c.id], open = () => select(c.id);
       return h('tr', { data: { id: c.id }, 'aria-selected': String(sel === c.id), onclick: open }, h('td', h('div.dev', picture(c), isAdmin() ? h('button.link', { onclick: (e) => { e.stopPropagation(); open(); } }, c.name) : h('b', c.name))),
-        h('td', stateTag(c), c.status === 'online' && c.onlineSince && h('div.dim', ago(c.onlineSince))), h('td', address(c)), h('td.num', c.info ? codec(c.info) : '', c.info?.fps ? h('div.dim', `${c.info.fps} fps`) : ''), h('td.num', rate(c)),
-        h('td', MODES[c.config.recording], h('div.dim', `Keep ${c.config.retentionDays} days`)), h('td.num', s ? fmt.bytes(s.bytes) : 'None'));
+        h('td', stateTag(c), c.status === 'online' && c.onlineSince && h('div.dim', ago(c.onlineSince))), h('td.c-mid', address(c)), h('td.num.c-mid', c.info ? codec(c.info) : '', c.info?.fps ? h('div.dim', `${c.info.fps} fps`) : ''), h('td.num.c-more', rate(c)),
+        h('td.c-more', MODES[c.config.recording], h('div.dim', `Keep ${c.config.retentionDays} days`)), h('td.num.c-more', s ? fmt.bytes(s.bytes) : 'None'));
     }))) : h('p.dim', { style: 'padding:20px 0' }, 'No device matches your search.'));
     if (focused) body.querySelector(`tr[data-id="${focused}"] .link`)?.focus({ preventScroll: true });
   };
@@ -99,7 +99,7 @@ function addDialog() {
 }
 
 const KINDS = { include: 'Detect here', exclude: 'Ignore here', privacy: 'Privacy: black out' };
-const FILL = { include: 'rgba(91,157,255,.28)', exclude: 'rgba(245,168,58,.28)', privacy: 'rgba(0,0,0,.85)' }, STROKE = { include: '#5b9dff', exclude: '#f5a83a', privacy: '#fff' };
+const FILL = { include: 'rgba(47,207,156,.3)', exclude: 'rgba(240,176,60,.3)', privacy: 'rgba(0,0,0,.85)' }, STROKE = { include: '#2fcf9c', exclude: '#f0b03c', privacy: '#fff' };
 function zoneEditor(cam, zones) {
   for (const z of zones) z.kind ||= 'include';
   const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg'); svg.setAttribute('viewBox', '0 0 1000 1000'); svg.setAttribute('preserveAspectRatio', 'none');
@@ -125,8 +125,8 @@ function zoneEditor(cam, zones) {
 
 function devicePanel(root, id, { close, stats, gone }) {
   const c = camera(id), g = c.config, zones = structuredClone(g.zones).map((z) => ({ ...z, kind: z.kind || 'include' })), err = h('p.err', { hidden: true }), title = h('h2.grow'), st = h('div'), facts = h('dl.facts-list');
-  const video = h('video', { muted: true, playsInline: true }), msg = h('div.msg');
-  const live = new LivePlayer(video, id, 'low', (s, m) => { msg.hidden = s === 'playing'; if (s === 'error') msg.textContent = m; });
+  const video = h('video', { muted: true, playsInline: true, poster: c.status === 'online' ? `/api/cameras/${id}/snapshot.jpg?${Date.now()}` : null }), msg = h('div.msg');
+  const live = new LivePlayer(video, id, 'low', (s, m) => { playing = s === 'playing'; say(msg, playing ? '' : m); }); let playing = false;
   const name = h('input', { value: c.name }), main = h('input', { value: c.main, spellcheck: false }), sub = h('input', { value: c.sub, spellcheck: false }), onvif = h('input', { value: c.onvif, spellcheck: false, placeholder: 'http://user:password@192.168.1.50/onvif/device_service' });
   const en = check('Camera is turned on', g.enabled), au = check('Record sound', g.audio), tr = check('Convert to H.264', g.transcode);
   const mode = h('select', Object.entries(MODES).map(([k, t]) => h('option', { value: k, selected: k === g.recording }, t))), keep = h('input', { type: 'number', min: 1, max: 3650, value: g.retentionDays });
@@ -160,7 +160,7 @@ function devicePanel(root, id, { close, stats, gone }) {
   root.replaceChildren(h('div.panel-head', title, iconBtn('close', 'Close', close)), content, foot);
   const update = () => {
     const k = camera(id); if (!k) return;
-    title.textContent = k.name; if (k.status !== 'online') { msg.hidden = false; msg.textContent = STATUS[k.status]; }
+    title.textContent = k.name; if (k.status !== 'online') say(msg, STATUS[k.status]); else if (!playing) say(msg, 'Loading…');
     st.replaceChildren(stateTag(k)); const s = stats();
     const row = (t, v) => v && [h('dt', t), h('dd', v)];
     facts.replaceChildren(...[row('Status', st), k.status === 'offline' && row('Problem', k.error), k.onlineSince && row('Connected for', ago(k.onlineSince)), row('Address', address(k)), row('Video', codec(k.info)), k.info?.fps && row('Frame rate', `${k.info.fps} fps`), row('Data rate', rate(k)), row('Sound', k.info && (k.info.audio ? 'Yes' : 'No')), row('Preview stream', k.hasSub ? 'In use' : 'Not in use'), row('Pan, tilt, zoom', k.ptz ? 'Yes' : 'No'), row('Storage used', s ? fmt.bytes(s.bytes) : 'None'), s && row('Oldest footage', fmt.full(s.since))].filter(Boolean).flat());
@@ -171,7 +171,7 @@ function devicePanel(root, id, { close, stats, gone }) {
 }
 
 export function settingsView(root) {
-  const page = h('div.page'); root.append(h('div.bar', h('h1', 'Settings')), page);
+  const page = h('div.page.settings'); root.append(h('div.bar', h('h1', 'Settings')), page);
   const sys = h('section.sect', h('h2', 'Storage')), rest = h('div'); page.append(sys, rest);
   const paintSys = async () => {
     const s = await api('GET', '/system'), d = s.disk, other = d.total - d.free - d.recordings;
@@ -183,7 +183,7 @@ export function settingsView(root) {
   attempt(paintSys); const t = setInterval(() => paintSys().catch(() => {}), 10000);
   const account = () => { const a = h('input', { type: 'password', autocomplete: 'current-password' }), n = h('input', { type: 'password', autocomplete: 'new-password' }); const b = h('button', { onclick: () => attempt(async () => { await api('POST', '/password', { current: a.value, password: n.value }); a.value = n.value = ''; toast('Password changed'); }, b) }, 'Change password');
     const note = h('button', { onclick: async () => { if (!('Notification' in window) || !isSecureContext) return toast('Browser notifications need an https:// address', true); const p = await Notification.requestPermission(); if (p === 'granted') { localStorage.setItem('notify', localStorage.getItem('notify') === '1' ? '0' : '1'); label(); } else toast('Notifications are blocked in your browser settings', true); } }), label = () => { note.textContent = localStorage.getItem('notify') === '1' ? 'Turn off notifications here' : 'Turn on notifications here'; }; label();
-    return [h('section.sect', h('h2', 'This browser'), h('p.dim', 'Shows alarms as a notification while Lookout is open in a background tab. Choose what counts under Alarms.'), h('div.acts', note)), h('section.sect', h('h2', 'Your password'), h('div.two', f('Current password', a), f('New password', n, 'At least 8 characters')), h('div.acts', b))]; };
+    return [h('section.sect', h('h2', 'This device'), h('p.dim', 'Shows alarms as a notification while Lookout is open in a background tab. Choose what counts under Alarms.'), h('div.acts', note, h('button', { onclick: cycleTheme }, icon('theme'), 'Light or dark'), h('button', { onclick: async () => { await api('POST', '/logout').catch(() => {}); bus.dispatchEvent(new Event('signedout')); } }, icon('logout'), 'Sign out'))), h('section.sect', h('h2', 'Your password'), h('div.two', f('Current password', a), f('New password', n, 'At least 8 characters')), h('div.acts', b))]; };
   if (isAdmin()) attempt(async () => {
     const [s, users, up] = await Promise.all([api('GET', '/settings'), api('GET', '/users'), api('GET', '/update')]);
     const max = h('input', { type: 'number', min: 0, value: s.maxStorageGB }), free = h('input', { type: 'number', min: 1, max: 90, value: s.minFreePercent });

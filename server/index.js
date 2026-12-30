@@ -182,6 +182,13 @@ const routes = [
     if (q.get('to')) { where.push('start < ?'); a.push(time(q, 'to')); }
     return all(`SELECT * FROM events WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ?`, ...a, Math.min(100, Math.max(1, time(q, 'limit', 40)))).map(eventJson);
   }],
+  // Number of detections per time slot and type, for the activity overview.
+  ['GET', '/api/events/summary', 'viewer', ({ q }) => {
+    const from = time(q, 'from'), to = time(q, 'to'), step = time(q, 'step', 3600e3);
+    if (!(to > from && step >= 60e3 && (to - from) / step <= 800)) bad('Invalid period');
+    const cam = q.get('camera') ? time(q, 'camera') : null;
+    return all(`SELECT CAST((start-?)/? AS INTEGER) slot, type, COUNT(*) n FROM events WHERE start>=? AND start<? ${cam === null ? '' : 'AND camera_id=?'} GROUP BY slot,type ORDER BY slot`, from, step, from, to, ...(cam === null ? [] : [cam]));
+  }],
   ['GET', '/api/events/:id/thumb.jpg', 'viewer', ({ p, res }) => sendFile(res, path.join(THUMBS, `${Number(p.id)}.jpg`), 'private, max-age=5')],
   ['DELETE', '/api/events/:id', 'admin', async ({ p }) => { await removeEvents([{ id: Number(p.id) }]); return {}; }],
 
@@ -225,7 +232,7 @@ const routes = [
 ].map(([method, pattern, access, fn]) => ({ method, access, fn, re: new RegExp(`^${pattern.replace(/\./g, '\\.').replace(/:(\w+)/g, '(?<$1>\\d+)')}$`) }));
 
 // ---- http ----
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webmanifest': 'application/manifest+json' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.jpg': 'image/jpeg', '.webmanifest': 'application/manifest+json' };
 async function sendFile(res, file, cache = 'no-cache') {
   const data = await fsp.readFile(file).catch(() => null);
   if (!data) throw new HttpError(404, 'Not found');

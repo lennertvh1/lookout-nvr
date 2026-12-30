@@ -17,8 +17,8 @@ export function alarmsView(root) {
     const rows = await api('GET', '/alarms');
     list.className = rows.length ? 'list' : '';
     list.replaceChildren(...(rows.length ? rows.map((a) => {
-      const on = h('input', { type: 'checkbox', checked: a.enabled, 'aria-label': `${a.name} is on`, onchange: () => attempt(async () => { await api('PUT', `/alarms/${a.id}`, { enabled: on.checked }); toast(on.checked ? `${a.name} is on` : `${a.name} is off`); }) });
-      return h('div.item', on, h('span.grow', h('b', a.name), h('div.dim', `${a.types.map((t) => TYPES[t]).join(', ')}. ${camNames(a.cameras)}${a.zones.length ? `, in ${a.zones.join(', ')}` : ''}. ${when(a.schedule)}.`), h('div.dim', a.last ? `Last alarm ${fmt.full(a.last)}` : 'No alarm yet')), h('button', { onclick: () => edit(a) }, 'Edit'));
+      const on = h('input.sw', { type: 'checkbox', checked: a.enabled, 'aria-label': `${a.name} is on`, onchange: () => attempt(async () => { await api('PUT', `/alarms/${a.id}`, { enabled: on.checked }); on.closest('.item').toggleAttribute('data-off', !on.checked); toast(on.checked ? `${a.name} is on` : `${a.name} is off`); }) });
+      return h('div.item', { data: a.enabled ? {} : { off: '' } }, on, h('span.grow', h('b', a.name), h('div.icons', a.types.map((t) => h('span.type', { data: { type: t }, title: TYPES[t] }, icon(t), h('span', TYPES[t])))), h('div.dim', `${camNames(a.cameras)}${a.zones.length ? `, in ${a.zones.join(', ')}` : ''}. ${when(a.schedule)}.`), h('div.dim', a.last ? `Last alarm ${fmt.full(a.last)}` : 'No alarm yet')), h('button', { onclick: () => edit(a) }, 'Edit'));
     }) : [h('div.empty', h('h1', 'No alarms'), h('p', 'An alarm tells you when something you choose happens, such as a person at the gate at night.'))]));
   });
   function edit(a) {
