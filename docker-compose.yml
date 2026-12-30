@@ -1,0 +1,18 @@
+services:
+  lookout:
+    build: .
+    image: lookout-nvr
+    container_name: lookout
+    restart: unless-stopped
+    stop_grace_period: 20s
+    # Host networking lets "Find on network" reach your cameras. Lookout listens on port 7080.
+    network_mode: host
+    environment:
+      PORT: "7080"
+      # RECORDINGS_DIR: /recordings    # keep video on another disk, together with the second volume
+      # FFMPEG_HWACCEL: vaapi          # decode on an Intel or AMD GPU, together with the device below
+    volumes:
+      - ./data:/data
+      # - /mnt/video:/recordings
+    # devices:
+    #   - /dev/dri:/dev/dri

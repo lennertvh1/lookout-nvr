@@ -1,0 +1,15 @@
+{
+  "name": "lookout-nvr",
+  "version": "1.0.0",
+  "description": "Self-hosted camera recorder with live view, timeline playback and smart detections",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server/index.js",
+    "model": "node scripts/get-model.js",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\""
+  },
+  "dependencies": { "ws": "^8.18.0" },
+  "optionalDependencies": { "onnxruntime-node": "^1.20.0" }
+}

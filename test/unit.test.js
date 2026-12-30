@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { Fmp4Splitter } from '../server/fmp4.js';
+import { FRAME, FRAME_BYTES, insidePolygon, MotionDetector } from '../server/motion.js';
+import { parseProbeMatch, streams } from '../server/onvif.js';
+
+const encode = (codec, extra) => execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=10:d=4', '-f', 'lavfi', '-i', 'sine=d=4', '-c:v', codec, ...extra, '-pix_fmt', 'yuv420p', '-c:a', 'aac',
+  '-f', 'mp4', '-movflags', 'empty_moov+default_base_moof+delay_moov+frag_keyframe', '-frag_duration', '200000', 'pipe:1'], { maxBuffer: 1e8 });
+for (const [codec, extra, want] of [['libx264', ['-g', '20', '-bf', '0'], /avc1\.[0-9a-f]{6}, mp4a\.40\.2/], ['libx265', ['-x265-params', 'keyint=20:log-level=none', '-tag:v', 'hvc1'], /hvc1\.1\.6\.L\d+\.90, mp4a/]]) {
+  test(`splits ${codec} into fragments whatever the chunk size`, () => {
+    const data = encode(codec, extra);
+    for (const size of [1, 777, 65536].slice(codec === 'libx264' ? 0 : 1)) {
+      let init, info; const frags = [];
+      const s = new Fmp4Splitter({ onInit: (b, i) => { init = b; info = i; }, onFragment: (b, key) => frags.push([b, key]) });
+      for (let i = 0; i < data.length; i += size) s.push(data.subarray(i, i + size));
+      assert.match(info.mime, want);
+      assert.deepEqual([info.width, info.height], [320, 240]);
+      assert.equal(frags.filter((f) => f[1]).length, 2, 'one keyframe fragment per 2 seconds');
+      assert.ok(frags[0][1]); assert.ok(frags.length > 10);
+      assert.ok(init.length + frags.reduce((n, f) => n + f[0].length, 0) <= data.length);
+    }
+  });
+}
+
+const frame = (paint = []) => { const f = Buffer.alloc(FRAME_BYTES, 90); for (const [x, y, w, h, v] of paint) for (let r = y; r < y + h; r++) f.fill(v, (r * FRAME + x) * 3, (r * FRAME + x + w) * 3); return f; };
+test('motion: finds a moving block, with its position', () => {
+  const m = new MotionDetector({ width: 1280, height: 720 });
+  assert.equal(m.process(frame()).active, false);
+  assert.equal(m.process(frame()).active, false);
+  const r = m.process(frame([[200, 100, 48, 48, 220]]));
+  assert.equal(r.active, true);
+  assert.ok(Math.abs(r.box[0] - 200 / 416) < 0.03);
+  assert.ok(m.movingCellsIn(r.cells, r.box) >= 30);
+  assert.equal(m.movingCellsIn(r.cells, [0, 0, 0.2, 0.2]), 0);
+});
+test('motion: a light switched on is not motion', () => {
+  const m = new MotionDetector({ width: 1280, height: 720 });
+  m.process(frame());
+  assert.equal(m.process(frame([[0, 0, 416, 234, 200]])).active, false);
+  assert.equal(m.process(frame([[0, 0, 416, 234, 200]])).active, false);
+});
+test('motion: only counts inside zones', () => {
+  const zones = [{ name: 'Gate', points: [[0, 0], [0.4, 0], [0.4, 1], [0, 1]] }];
+  const m = new MotionDetector({ width: 1280, height: 720, zones });
+  m.process(frame());
+  assert.equal(m.process(frame([[300, 100, 48, 48, 220]])).active, false);
+  assert.deepEqual(m.process(frame([[60, 100, 48, 48, 220]])).zones, ['Gate']);
+  assert.ok(insidePolygon(0.2, 0.5, zones[0].points));
+});
+
+test('ONVIF: reads a discovery answer', () => {
+  const d = parseProbeMatch('<a:Env><d:Scopes>onvif://www.onvif.org/name/Front%20Cam onvif://www.onvif.org/hardware/X100</d:Scopes><d:XAddrs>http://[fe80::1]/onvif http://10.0.0.5/onvif/device_service</d:XAddrs></a:Env>', '10.0.0.5');
+  assert.deepEqual(d, { address: '10.0.0.5', url: 'http://10.0.0.5/onvif/device_service', name: 'Front Cam', model: 'X100' });
+});
+test('ONVIF: signs in and lists streams, largest first', async (t) => {
+  const srv = http.createServer(async (req, res) => {
+    let b = ''; for await (const c of req) b += c;
+    const send = (x, code = 200) => { res.writeHead(code); res.end(`<s:Envelope xmlns:s="x"><s:Body>${x}</s:Body></s:Envelope>`); };
+    if (b.includes('GetSystemDateAndTime')) return send('<tds:R><tt:UTCDateTime><tt:Time><tt:Hour>1</tt:Hour><tt:Minute>2</tt:Minute><tt:Second>3</tt:Second></tt:Time><tt:Date><tt:Year>2020</tt:Year><tt:Month>5</tt:Month><tt:Day>6</tt:Day></tt:Date></tt:UTCDateTime></tds:R>');
+    const [, digest] = b.match(/PasswordDigest">([^<]+)/), [, nonce] = b.match(/Base64Binary">([^<]+)/), [, created] = b.match(/<Created[^>]*>([^<]+)/);
+    assert.ok(created.startsWith('2020-05-06T01:02'), 'uses the camera clock');
+    if (crypto.createHash('sha1').update(Buffer.concat([Buffer.from(nonce, 'base64'), Buffer.from(`${created}p@ss`)])).digest('base64') !== digest) return send('<s:Fault><s:Code>ter:NotAuthorized</s:Code></s:Fault>', 400);
+    if (b.includes('GetCapabilities')) return send(`<tds:R><tt:Media><tt:XAddr>http://127.0.0.1:${srv.address().port}/media</tt:XAddr></tt:Media></tds:R>`);
+    if (b.includes('GetProfiles')) return send(['s', 'm'].map((k) => `<trt:Profiles fixed="true" token="${k}"><tt:Name>${k}</tt:Name><tt:VideoEncoderConfiguration token="e"><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>${k === 's' ? 640 : 2560}</tt:Width><tt:Height>360</tt:Height></tt:Resolution></tt:VideoEncoderConfiguration></trt:Profiles>`).join(''));
+    send(`<trt:R><trt:MediaUri><tt:Uri>rtsp://10.0.0.5/x?a=1&amp;b=${b.match(/ProfileToken>(\w)/)[1]}</tt:Uri></trt:MediaUri></trt:R>`);
+  }).listen(0);
+  t.after(() => srv.close());
+  await new Promise((r) => srv.once('listening', r));
+  const url = `http://127.0.0.1:${srv.address().port}/onvif`;
+  const s = await streams(url, 'admin', 'p@ss');
+  assert.deepEqual(s.map((x) => x.width), [2560, 640]);
+  assert.equal(s[0].url, 'rtsp://admin:p%40ss@10.0.0.5/x?a=1&b=m');
+  await assert.rejects(streams(url, 'admin', 'wrong'), /refused/);
+});
