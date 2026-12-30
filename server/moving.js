@@ -1,6 +1,13 @@
 // Decides what really moves. Rain, insects and noise light up cells for a moment, each time somewhere else, and a parked
 // car is recognised as a car in every picture. Neither should be reported.
 
+// Light that sweeps over a wall or a wet road grows and shrinks. Of a real object both sides go the same way.
+function shifted(trail) {
+  const a = trail[0], b = trail.at(-1), same = (p, q) => p * q > 0 && Math.min(Math.abs(p), Math.abs(q)) >= 1;
+  const sizes = trail.map((s) => s.own.length);
+  return (same(b.x0 - a.x0, b.x1 - a.x1) || same(b.y0 - a.y0, b.y1 - a.y1)) && Math.max(...sizes) <= Math.min(...sizes) * 4;
+}
+
 // Groups changed cells into spots and follows each spot from picture to picture.
 export class Tracks {
   constructor(cols, rows) { Object.assign(this, { cols, rows, list: [], stray: 0 }); }
@@ -35,12 +42,13 @@ export class Tracks {
         const p = t.spot, gap = Math.max(p.x0 - s.x1, s.x0 - p.x1, p.y0 - s.y1, s.y0 - p.y1), ratio = p.own.length / s.own.length;
         if (gap < near && ratio < 5 && ratio > 0.2) { near = gap; best = t; }
       }
-      if (best) free.delete(best); else loose++, this.list.push(best = { first: now, x: s.x, y: s.y, hits: 0, far: 0, path: 0, spot: s });
+      if (best) free.delete(best); else loose++, this.list.push(best = { first: now, x: s.x, y: s.y, hits: 0, far: 0, path: 0, spot: s, trail: [] });
       best.path += Math.hypot(s.x - best.spot.x, s.y - best.spot.y);
       best.spot = s; best.last = now; best.hits++;
+      best.trail.push(s); if (best.trail.length > need) best.trail.shift();
       best.far = Math.max(best.far, Math.hypot(s.x - best.x, s.y - best.y));
       if (best.hits >= 2) maybe.push(best);
-      if (best.hits >= need && best.far >= 2 && best.far > best.path * 0.6 && best.hits * 200 >= (now - best.first) * 0.8) sure.push(best);
+      if (best.hits >= need && best.far >= 2 && best.far > best.path * 0.6 && best.hits * 200 >= (now - best.first) * 0.8 && shifted(best.trail)) sure.push(best);
     }
     this.stray += (loose - this.stray) * 0.05;
     return { maybe, sure };
